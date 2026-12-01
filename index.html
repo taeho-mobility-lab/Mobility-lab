@@ -316,6 +316,16 @@ hr{border:0;border-top:1px solid var(--line);margin:16px 0}
   .cond button{font-size:13px}
 }
 
+/* 인스타그램 */
+.igthumb{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;background:#1a1d1a;color:var(--sub);font-size:12px;font-weight:600;border:1px solid var(--line);border-radius:inherit;text-align:center;padding:4px}
+.igthumb .ic{color:var(--lime)}
+.nextp .igthumb .ic,.li .igthumb .ic{width:22px;height:22px}
+.li .igthumb span,.nextp .igthumb span{display:none}
+.player.ig{aspect-ratio:auto;height:min(78vh,640px);max-width:440px;margin:0 auto;background:#111}
+.runner .player.ig{height:min(52vh,520px)}
+.player.ig iframe{background:#fff}
+a.btn{text-decoration:none;white-space:nowrap}
+
 </style>
 </head>
 <body>
@@ -331,7 +341,7 @@ hr{border:0;border-top:1px solid var(--line);margin:16px 0}
 
 /* ───────── 상수 ───────── */
 const APP_ID = 'taeho-mobility-lab';
-const SCHEMA = 3;
+const SCHEMA = 4;
 const DEFAULT_HOLD = 30; // 유지 시간·횟수 정보가 없는 영상의 기본 유지 시간(초)
 const MAX_AUTO_SETS = 3; // 목표 시간에 가깝게 할 때 늘릴 수 있는 최대 세트
 const KEY = 'taeho-mobility-lab:data';
@@ -422,6 +432,20 @@ const korDate = d => `${d.getFullYear()}년 ${d.getMonth() + 1}월 ${d.getDate()
 const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 const thumbUrl = id => `https://i.ytimg.com/vi/${encodeURIComponent(id)}/hqdefault.jpg`;
 const ytUrl = (id, start) => `https://www.youtube.com/watch?v=${encodeURIComponent(id)}${start ? '&t=' + start + 's' : ''}`;
+const PLAT = { youtube: '유튜브', instagram: '인스타그램' };
+const isIG = v => v && v.platform === 'instagram';
+const igPath = v => `${['reel', 'p', 'tv'].includes(v.igType) ? v.igType : 'reel'}/${encodeURIComponent(v.videoId)}`;
+const webUrl = v => isIG(v) ? `https://www.instagram.com/${igPath(v)}/` : ytUrl(v.videoId, v.start);
+const isAndroid = /Android/i.test(navigator.userAgent || '');
+/* 해당 플랫폼 앱으로 열기 (안드로이드: 앱이 있으면 앱, 없으면 웹사이트) */
+function openHref(v) {
+  const web = webUrl(v);
+  if (!isAndroid) return web;
+  const pkg = isIG(v) ? 'com.instagram.android' : 'com.google.android.youtube';
+  return `intent://${web.replace(/^https:\/\//, '')}#Intent;scheme=https;package=${pkg};S.browser_fallback_url=${encodeURIComponent(web)};end`;
+}
+const openLink = (v, label, cls = 'btn sm primary') => `<a class="${cls}" href="${esc(openHref(v))}" ${isAndroid ? '' : 'target="_blank"'} rel="noopener">${ic('ext', 'sm')} ${label || PLAT[v.platform || 'youtube'] + '에서 열기'}</a>`;
+const fmtLen = s => s ? `${Math.floor(s / 60)}:${pad(Math.round(s % 60))}` : '';
 
 /* ───────── 기본 데이터 ───────── */
 function defaults() {
@@ -477,7 +501,8 @@ function defaults() {
 function normVideo(v) {
   const arr = x => Array.isArray(x) ? x.filter(y => typeof y === 'string') : [];
   return {
-    id: String(v.id || uid()), videoId: String(v.videoId || ''), url: String(v.url || ''), short: !!v.short,
+    id: String(v.id || uid()), platform: v.platform === 'instagram' ? 'instagram' : 'youtube', igType: ['reel', 'p', 'tv'].includes(v.igType) ? v.igType : '', videoId: String(v.videoId || ''), url: String(v.url || ''), short: !!v.short,
+    duration: int(v.duration), autoSec: int(v.autoSec),
     title: String(v.title || ''), name: String(v.name || ''), author: String(v.author || ''),
     cats: arr(v.cats), subs: arr(v.subs), types: arr(v.types), timing: arr(v.timing), equipment: arr(v.equipment),
     effect: String(v.effect || ''), caution: String(v.caution || ''), memo: String(v.memo || ''),
@@ -542,7 +567,7 @@ const catCount = id => state.videos.filter(v => catsOf(v).includes(id)).length;
 const hasElbowCat = v => v && v.cats.some(c => ELBOW_CATS.includes(c));
 
 function itemFromVideo(v) {
-  return { uid: uid(), vid: v.id, hold: v.hold || (v.reps ? 0 : DEFAULT_HOLD), reps: v.reps || 0, sets: v.sets || 1, rest: S().restSec, sides: v.sides || 'none' };
+  return { uid: uid(), vid: v.id, hold: v.hold || (v.reps ? 0 : (v.autoSec || DEFAULT_HOLD)), reps: v.reps || 0, sets: v.sets || 1, rest: S().restSec, sides: v.sides || 'none' };
 }
 function itemSecs(it) {
   const n = it.sides === 'both' ? 2 : 1;
@@ -577,7 +602,7 @@ function rxType(v) {
 }
 function rxItem(v) {
   const t = rxType(v), r = RX[t];
-  return { uid: uid(), vid: v.id, hold: r.hold, reps: 0, sets: r.sets, rest: r.sets > 1 ? S().restSec : 0, sides: v.sides || 'none', rx: t };
+  return { uid: uid(), vid: v.id, hold: v.autoSec || r.hold, reps: 0, sets: r.sets, rest: r.sets > 1 ? S().restSec : 0, sides: v.sides || 'none', rx: t };
 }
 function lastUsedMap() {
   const m = {};
@@ -765,6 +790,23 @@ function parseYT(input) {
   const t = u.searchParams.get('t') || u.searchParams.get('start') || (u.hash.match(/t=([0-9hms]+)/) || [])[1];
   return { id, short, start: parseT(t) };
 }
+function parseIG(input) {
+  const m = String(input || '').match(/(?:https?:\/\/)?(?:www\.|m\.)?(?:instagram\.com|instagr\.am)\/[^\s<>"']*/i);
+  if (!m) return null;
+  let u; try { u = new URL(/^https?:/i.test(m[0]) ? m[0] : 'https://' + m[0]); } catch (e) { return null; }
+  const parts = u.pathname.split('/').filter(Boolean);
+  const i = parts.findIndex(x => ['reel', 'reels', 'p', 'tv'].includes(x.toLowerCase()));
+  if (i < 0 || !parts[i + 1] || !/^[A-Za-z0-9_-]{5,40}$/.test(parts[i + 1])) return { error: 'ig' };
+  const t = parts[i].toLowerCase();
+  return { platform: 'instagram', id: parts[i + 1], igType: t === 'reels' ? 'reel' : t, short: t !== 'p', start: 0 };
+}
+/* 링크 붙여넣기 → 플랫폼 자동 인식 */
+function parseVideo(input) {
+  const ig = parseIG(input);
+  if (ig) return ig.error ? null : ig;
+  const yt = parseYT(input);
+  return yt ? { platform: 'youtube', igType: '', ...yt } : null;
+}
 async function fetchTitle(id) {
   if (!navigator.onLine) return null;
   const url = encodeURIComponent('https://www.youtube.com/watch?v=' + id);
@@ -815,7 +857,9 @@ const sw = (name, on, extra = '') => `<label class="sw"><input type="checkbox" n
 const chip = (val, label, on, extra = '', cls = '') => `<button type="button" class="chip ${on ? 'on' : ''} ${cls}" data-val="${esc(val)}" ${extra}>${label}</button>`;
 const nl = t => esc(t).replace(/\n/g, '<br>');
 const chipVals = (root, group) => $$(`[data-group="${group}"] .chip.on`, root).map(b => b.dataset.val);
-const thumbHtml = (v, badge = true) => `<div class="thumb"><img src="${esc(thumbUrl(v.videoId))}" alt="" loading="lazy" onerror="this.style.visibility='hidden'"><div class="play">${ic('play', 'lg')}</div>${badge && v.short ? '<span class="badge">쇼츠</span>' : ''}</div>`;
+const IG_ICON = '<svg class="ic lg" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="5"/><circle cx="12" cy="12" r="3.6"/><circle cx="16.6" cy="7.4" r=".6" fill="currentColor"/></svg>';
+const thumbImg = (v, lazy = true) => isIG(v) ? `<div class="igthumb">${IG_ICON}<span>${v.igType === 'p' ? 'Instagram 게시물' : 'Instagram 릴스'}</span></div>` : `<img src="${esc(thumbUrl(v.videoId))}" alt="" ${lazy ? 'loading="lazy"' : ''} onerror="this.style.visibility='hidden'">`;
+const thumbHtml = (v, badge = true) => `<div class="thumb">${thumbImg(v)}${isIG(v) ? '' : `<div class="play">${ic('play', 'lg')}</div>`}${badge && isIG(v) ? '<span class="badge">인스타</span>' : ''}${badge && v.short && !isIG(v) ? '<span class="badge">쇼츠</span>' : ''}</div>`;
 
 /* ───────── 화면 ───────── */
 const ui = { tab: 'home', vf: { q: '', cat: '', type: '', eq: '', fav: false, sort: 'new' }, weekOffset: 0 };
@@ -1017,13 +1061,13 @@ function installUI() {
 function videoForm(existing, prefillUrl = '') {
   const isNew = !existing;
   const v = existing ? clone(existing) : normVideo({ id: uid(), autoInclude: true, sets: 1 });
-  const f = { parsed: existing ? { id: v.videoId, short: v.short, start: v.start } : null, touchedCats: !isNew, rec: { cats: [], types: [], equipment: [] }, fetching: false };
+  const f = { parsed: existing ? { platform: v.platform, igType: v.igType, id: v.videoId, short: v.short, start: v.start } : null, touchedCats: !isNew, rec: { cats: [], types: [], equipment: [] }, fetching: false };
   const catChips = () => state.categories.filter(c => c.id !== 'uncat').map(c => chip(c.id, esc(c.name), v.cats.includes(c.id), 'data-act="fchip"', f.rec.cats.includes(c.id) ? 'rec' : '')).join('');
   const subChips = () => { const cs = state.categories.filter(c => v.cats.includes(c.id) && c.subs.length); return cs.length ? cs.map(c => `<div class="tiny" style="margin:6px 0 4px">${esc(c.name)}</div><div class="chips" data-group="subs">${c.subs.map(s => chip(s.id, esc(s.name), v.subs.includes(s.id), 'data-act="fchip"')).join('')}</div>`).join('') : '<p class="tiny" style="margin:0">대분류를 고르면 소분류가 나와요.</p>'; };
   const body = `
-    <div class="field"><label class="lab" for="f-url">유튜브 링크 <span class="req">*필수</span></label><input id="f-url" type="url" inputmode="url" placeholder="https://youtu.be/..." value="${esc(v.url || prefillUrl || (existing && v.videoId ? ytUrl(v.videoId) : ''))}" autocomplete="off"><div class="row mt"><button class="btn sm" data-act="paste">붙여넣기</button><span id="f-urlmsg" class="small muted"></span></div></div>
+    <div class="field"><label class="lab" for="f-url">영상 링크 <span class="req">*필수</span> <span class="tiny">유튜브 · 쇼츠 · 인스타그램 릴스/게시물</span></label><input id="f-url" type="url" inputmode="url" placeholder="유튜브 또는 인스타그램 링크 붙여넣기" value="${esc(v.url || prefillUrl || (existing && v.videoId ? webUrl(v) : ''))}" autocomplete="off"><div class="row mt"><button class="btn sm" data-act="paste">붙여넣기</button><span id="f-urlmsg" class="small muted"></span></div></div>
     <div id="f-prev"></div>
-    <div class="field"><label class="lab" for="f-title">영상 제목</label><input id="f-title" type="text" value="${esc(v.title)}" placeholder="자동으로 불러오거나 직접 입력"></div>
+    <div class="field"><label class="lab" for="f-title">영상 제목</label><input id="f-title" type="text" value="${esc(v.title)}" placeholder="직접 입력 (유튜브는 자동으로 불러와요)"></div>
     <div class="field"><label class="lab" for="f-name">운동 이름</label><input id="f-name" type="text" value="${esc(v.name)}" placeholder="예) 벽 발목 가동성"></div>
     <div class="field"><div class="lab">대분류 <span class="tiny" id="f-recnote"></span></div><div class="chips" data-group="cats" id="f-cats">${catChips()}</div><p class="tiny" style="margin:6px 0 0">고르지 않으면 미분류 영상함에 저장돼요. 여러 개 선택할 수 있어요.</p></div>
     <div class="field"><div class="lab">소분류</div><div id="f-subs">${subChips()}</div></div>
@@ -1031,9 +1075,10 @@ function videoForm(existing, prefillUrl = '') {
     <div class="field"><div class="lab">운동 시점</div><div class="chips" data-group="timing">${TIMINGS.map(t => chip(t, t, v.timing.includes(t), 'data-act="fchip"')).join('')}</div></div>
     <div class="field"><div class="lab">시간 · 횟수</div><div class="grid3"><div><label for="f-hold">유지 시간(초)</label><input id="f-hold" type="number" min="0" inputmode="numeric" value="${v.hold || ''}" placeholder="예) 30"></div><div><label for="f-reps">반복 횟수</label><input id="f-reps" type="number" min="0" inputmode="numeric" value="${v.reps || ''}" placeholder="예) 10"></div><div><label for="f-sets">세트 수</label><input id="f-sets" type="number" min="1" inputmode="numeric" value="${v.sets || 1}"></div></div>
       <div class="holdp">${[15, 30, 45, 60].map(s => `<button type="button" data-act="fhold" data-s="${s}" class="${v.hold === s ? 'on' : ''}">${s}초</button>`).join('')}</div><p class="tiny" style="margin:6px 0 0">유지 시간이 있으면 타이머로, 반복 횟수만 있으면 완료 버튼으로 진행해요. 자동 루틴은 이 값과 영상 길이를 쓰지 않고, 운동 유형에 맞는 기본 시간으로 구성해요. 직접 만든 루틴에는 이 값이 쓰여요.</p></div>
+    <div class="field"><div class="lab">자동 루틴 운동 시간</div><p class="tiny" id="f-lenmsg" style="margin:0 0 8px"></p><div class="holdp" id="f-auto">${[[0, '유형별 기본'], [15, '15초'], [30, '30초'], [45, '45초'], [60, '60초'], [90, '90초']].map(([s2, l]) => `<button type="button" data-act="fauto" data-s="${s2}" class="${(v.autoSec || 0) === s2 ? 'on' : ''}">${l}</button>`).join('')}</div><div class="grid2 mt"><div><label for="f-autosec" class="tiny">직접 입력(초)</label><input id="f-autosec" type="number" min="0" max="600" inputmode="numeric" value="${v.autoSec || ''}" placeholder="비우면 유형별 기본"></div></div><p class="tiny" style="margin:6px 0 0">영상 길이와 관계없이 이 시간만큼 한 번(좌우 운동은 한쪽씩) 유지해요. 비우면 운동 유형에 맞는 기본 시간을 써요.</p></div>
     <div class="field"><label class="lab" for="f-sides">좌우 구분</label><select id="f-sides">${Object.entries(SIDES).map(([k, l]) => `<option value="${k}" ${v.sides === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
     <div class="field"><div class="lab">필요 운동기구</div><div class="chips" data-group="equipment">${state.equipment.map(e => chip(e.id, esc(e.name), v.equipment.includes(e.id), 'data-act="fchip"')).join('')}</div></div>
-    <div class="field"><div class="lab">영상 구간 (선택)</div><div class="grid2"><div><label for="f-start">시작 (분:초)</label><input id="f-start" type="text" inputmode="numeric" placeholder="0:00" value="${esc(fmtMMSS(v.start))}"></div><div><label for="f-end">종료 (분:초)</label><input id="f-end" type="text" inputmode="numeric" placeholder="끝까지" value="${esc(fmtMMSS(v.end))}"></div></div><p class="tiny" style="margin:6px 0 0">같은 영상의 다른 운동 구간은 시작·종료 시간을 다르게 해서 따로 저장할 수 있어요.</p></div>
+    <div class="field" id="f-seg" style="${isIG(v) ? 'display:none' : ''}"><div class="lab">영상 구간 (선택, 유튜브만)</div><div class="grid2"><div><label for="f-start">시작 (분:초)</label><input id="f-start" type="text" inputmode="numeric" placeholder="0:00" value="${esc(fmtMMSS(v.start))}"></div><div><label for="f-end">종료 (분:초)</label><input id="f-end" type="text" inputmode="numeric" placeholder="끝까지" value="${esc(fmtMMSS(v.end))}"></div></div><p class="tiny" style="margin:6px 0 0">같은 영상의 다른 운동 구간은 시작·종료 시간을 다르게 해서 따로 저장할 수 있어요.</p></div>
     <div class="field"><label class="lab" for="f-effect">운동 효과</label><textarea id="f-effect" placeholder="영상에서 확인한 내용만 적어 주세요">${esc(v.effect)}</textarea></div>
     <div class="field"><label class="lab" for="f-caution">주의사항</label><textarea id="f-caution" placeholder="예) 무릎이 안쪽으로 모이지 않게">${esc(v.caution)}</textarea></div>
     <div class="field"><label class="lab" for="f-memo">개인 메모</label><textarea id="f-memo">${esc(v.memo)}</textarea></div>
@@ -1053,24 +1098,27 @@ function videoForm(existing, prefillUrl = '') {
     }
     refreshCats();
   };
-  const dupInfo = (vid, st, en) => state.videos.filter(x => x.videoId === vid && x.id !== v.id).map(x => ({ x, same: x.start === st && x.end === en }));
+  const lenMsg = p => { const el = $('#f-lenmsg', root); if (!el) return; el.textContent = !p ? '' : p.platform === 'instagram' ? '인스타그램은 영상 길이를 확인할 수 없어요. 필요하면 운동 시간을 직접 정해 주세요.' : v.duration && f.parsed && v.videoId === p.id ? `영상 길이 ${fmtLen(v.duration)} — 루틴 시간은 영상 길이와 관계없이 아래 값으로 정해요.` : '유튜브 영상 길이는 재생하면 확인돼요. 루틴 시간은 아래 값으로 정해요.'; };
+  const dupInfo = (plat, vid, st, en) => state.videos.filter(x => x.platform === plat && x.videoId === vid && x.id !== v.id).map(x => ({ x, same: x.start === st && x.end === en }));
   const onUrl = async () => {
-    const raw = $('#f-url', root).value, p = parseYT(raw), msg = $('#f-urlmsg', root), prev = $('#f-prev', root);
+    const raw = $('#f-url', root).value, p = parseVideo(raw), msg = $('#f-urlmsg', root), prev = $('#f-prev', root);
     if (!raw.trim()) { msg.textContent = ''; prev.innerHTML = ''; f.parsed = null; return; }
-    if (!p) { msg.innerHTML = '<span style="color:var(--danger)">유튜브 링크를 확인해 주세요.</span>'; prev.innerHTML = ''; f.parsed = null; return; }
+    if (!p) { msg.innerHTML = `<span style="color:var(--danger)">${/instagr/i.test(raw) ? '인스타그램은 릴스나 게시물 링크만 등록할 수 있어요. (스토리·프로필 링크 불가)' : '유튜브 또는 인스타그램 영상 링크를 확인해 주세요.'}</span>`; prev.innerHTML = ''; f.parsed = null; lenMsg(null); return; }
     const changed = !f.parsed || f.parsed.id !== p.id;
-    f.parsed = p;
+    f.parsed = p; lenMsg(p);
+    $('#f-seg', root).style.display = p.platform === 'instagram' ? 'none' : '';
     if (p.start && !$('#f-start', root).value) $('#f-start', root).value = fmtMMSS(p.start);
-    const d = dupInfo(p.id, parseMMSS($('#f-start', root).value), parseMMSS($('#f-end', root).value));
-    prev.innerHTML = `<div class="field"><div class="thumb" style="max-width:320px">${`<img src="${esc(thumbUrl(p.id))}" alt="" onerror="this.style.visibility='hidden'">`}${p.short ? '<span class="badge">쇼츠</span>' : ''}</div>${d.length ? `<div class="note warn">이미 등록된 영상이에요: <b>${esc(vName(d[0].x))}</b>${d.length > 1 ? ` 외 ${d.length - 1}개` : ''}.<br>같은 영상의 <b>다른 운동 구간</b>으로 저장하려면 아래 시작·종료 시간을 다르게 입력하세요.</div>` : ''}</div>`;
-    msg.textContent = `영상 ID 확인: ${p.id}${p.start ? ` · ${fmtMMSS(p.start)}부터` : ''}`;
+    const d = dupInfo(p.platform, p.id, p.platform === 'instagram' ? 0 : parseMMSS($('#f-start', root).value), p.platform === 'instagram' ? 0 : parseMMSS($('#f-end', root).value));
+    prev.innerHTML = `<div class="field"><div class="thumb" style="max-width:320px">${thumbImg({ platform: p.platform, igType: p.igType, videoId: p.id }, false)}${p.platform === 'instagram' ? '' : p.short ? '<span class="badge">쇼츠</span>' : ''}</div>${d.length ? `<div class="note warn">이미 등록된 영상이에요: <b>${esc(vName(d[0].x))}</b>${p.platform === 'instagram' ? '' : ''}${d.length > 1 ? ` 외 ${d.length - 1}개` : ''}.<br>같은 영상의 <b>다른 운동 구간</b>으로 저장하려면 아래 시작·종료 시간을 다르게 입력하세요.</div>` : ''}</div>`;
+    msg.textContent = `${PLAT[p.platform]}${p.platform === 'instagram' ? (p.igType === 'p' ? ' 게시물' : ' 릴스') : p.short ? ' 쇼츠' : ' 영상'} 인식: ${p.id}${p.start ? ` · ${fmtMMSS(p.start)}부터` : ''}`;
+    if (p.platform === 'instagram') { if (!$('#f-title', root).value.trim()) msg.textContent += ' · 인스타그램은 제목을 자동으로 못 불러와요. 직접 입력해 주세요.'; return; }
     if (changed && !$('#f-title', root).value.trim()) {
       f.fetching = true; msg.textContent += ' · 제목 불러오는 중…';
       const meta = await fetchTitle(p.id);
       f.fetching = false;
       if (!root.isConnected || !f.parsed || f.parsed.id !== p.id) return;
-      if (meta) { if (!$('#f-title', root).value.trim()) $('#f-title', root).value = meta.title; v.author = meta.author; msg.textContent = `영상 ID 확인: ${p.id} · 제목을 불러왔어요`; applyRec(); }
-      else msg.textContent = `영상 ID 확인: ${p.id} · 제목을 불러오지 못했어요. 직접 입력해도 등록돼요.`;
+      if (meta) { if (!$('#f-title', root).value.trim()) $('#f-title', root).value = meta.title; v.author = meta.author; msg.textContent = `유튜브 인식: ${p.id} · 제목을 불러왔어요`; applyRec(); }
+      else msg.textContent = `유튜브 인식: ${p.id} · 제목을 불러오지 못했어요. 직접 입력해도 등록돼요.`;
     }
   };
   let urlT;
@@ -1078,7 +1126,8 @@ function videoForm(existing, prefillUrl = '') {
     const id = e.target.id;
     if (id === 'f-url') { clearTimeout(urlT); urlT = setTimeout(onUrl, e.type === 'change' ? 0 : 350); }
     if (id === 'f-title' || id === 'f-name') { clearTimeout(sh._rt); sh._rt = setTimeout(applyRec, 300); }
-    if (id === 'f-hold') $$('.holdp button', root).forEach(b => b.classList.toggle('on', +b.dataset.s === int(e.target.value)));
+    if (id === 'f-autosec') $$('#f-auto button', root).forEach(b => b.classList.toggle('on', +b.dataset.s === int(e.target.value)));
+    if (id === 'f-hold') $$('.holdp button[data-act="fhold"]', root).forEach(b => b.classList.toggle('on', +b.dataset.s === int(e.target.value)));
   };
   sh.acts.paste = async () => {
     try { const t = await navigator.clipboard.readText(); if (t) { $('#f-url', root).value = t.trim(); onUrl(); } }
@@ -1090,16 +1139,18 @@ function videoForm(existing, prefillUrl = '') {
     if (g === 'subs') { const id = b.dataset.val; v.subs = v.subs.includes(id) ? v.subs.filter(x => x !== id) : [...v.subs, id]; }
     b.classList.toggle('on');
   };
-  sh.acts.fhold = b => { $('#f-hold', root).value = b.dataset.s; $$('.holdp button', root).forEach(x => x.classList.toggle('on', x === b)); };
+  sh.acts.fhold = b => { $('#f-hold', root).value = b.dataset.s; $$('.holdp button[data-act="fhold"]', root).forEach(x => x.classList.toggle('on', x === b)); };
+  sh.acts.fauto = b => { $('#f-autosec', root).value = +b.dataset.s || ''; $$('#f-auto button', root).forEach(x => x.classList.toggle('on', x === b)); };
   sh.acts.fsave = () => {
-    const p = parseYT($('#f-url', root).value);
-    if (!p) { toast('유튜브 링크를 확인해 주세요.'); $('#f-url', root).focus(); return; }
-    const start = parseMMSS($('#f-start', root).value), end = parseMMSS($('#f-end', root).value);
+    const p = parseVideo($('#f-url', root).value);
+    if (!p) { toast('유튜브 또는 인스타그램 영상 링크를 확인해 주세요.'); $('#f-url', root).focus(); return; }
+    const ig = p.platform === 'instagram';
+    const start = ig ? 0 : parseMMSS($('#f-start', root).value), end = ig ? 0 : parseMMSS($('#f-end', root).value);
     if (end && end <= start) { toast('종료 시간은 시작 시간보다 뒤여야 해요.'); return; }
-    const dup = dupInfo(p.id, start, end);
+    const dup = dupInfo(p.platform, p.id, start, end);
     if (dup.some(d => d.same)) { toast('같은 영상·같은 구간이 이미 등록돼 있어요.'); return; }
     const out = normVideo({
-      ...v, videoId: p.id, short: p.short || (existing ? existing.short && existing.videoId === p.id : false), url: $('#f-url', root).value.trim(),
+      ...v, platform: p.platform, igType: p.igType || '', videoId: p.id, duration: existing && existing.videoId === p.id ? v.duration : 0, autoSec: Math.min(600, int($('#f-autosec', root).value)), short: p.short || (existing ? existing.short && existing.videoId === p.id : false), url: $('#f-url', root).value.trim(),
       title: $('#f-title', root).value.trim(), name: $('#f-name', root).value.trim(),
       cats: v.cats.filter(c => cat(c) && c !== 'uncat'), subs: v.subs,
       types: chipVals(root, 'types'), timing: chipVals(root, 'timing'), equipment: chipVals(root, 'equipment'),
@@ -1114,7 +1165,7 @@ function videoForm(existing, prefillUrl = '') {
     let m = isNew ? (out.cats.length ? '영상을 등록했어요.' : '미분류 영상함에 저장했어요.') : '수정했어요.';
     toast(m);
   };
-  if (prefillUrl || existing) onUrl();
+  if (prefillUrl || existing) onUrl(); else lenMsg(null);
   if (!existing) setTimeout(() => { const u = $('#f-url', root); if (u && !u.value) u.focus(); }, 250);
 }
 
@@ -1135,8 +1186,11 @@ function loadYT() {
 }
 const YT_ERR = { 2: '영상 주소가 올바르지 않아요.', 5: '이 브라우저에서 재생할 수 없는 영상이에요.', 100: '삭제되었거나 비공개인 영상이에요.', 101: '영상 소유자가 다른 앱에서 재생을 막아 두었어요.', 150: '영상 소유자가 다른 앱에서 재생을 막아 두었어요.', 153: '영상 소유자가 다른 앱에서 재생을 막아 두었어요.' };
 function playerHtml(v, pid) {
+  if (isIG(v)) return `<div class="player ig" id="${pid}-box"><div id="${pid}"></div></div>
+  <div class="row2" style="margin:10px 0">${openLink(v, '인스타그램 열기', 'btn primary')}<button class="btn" data-act="p-igreload" data-p="${pid}">${ic('restart', 'sm')} 다시 불러오기</button></div>
+  <p class="tiny" style="margin:-2px 0 8px">인스타그램 영상은 앱 안에서 재생 버튼으로 보고, 구간 반복은 지원되지 않아요. 화면이 비어 있거나 "사용할 수 없음"이 나오면 인스타그램에서 열어 주세요.</p>`;
   return `<div class="player ${v.short ? 'short' : ''}" id="${pid}-box"><div id="${pid}"></div></div>
-  <div class="pctl"><button data-act="p-toggle" data-p="${pid}">${ic('play')}<span>재생</span></button><button data-act="p-restart" data-p="${pid}">${ic('restart')}<span>처음부터</span></button><button data-act="p-loop" data-p="${pid}" aria-pressed="false">${ic('repeat')}<span>구간 반복</span></button><button data-act="p-full" data-p="${pid}">${ic('full')}<span>전체 화면</span></button><a class="btnlike" href="${esc(ytUrl(v.videoId, v.start))}" target="_blank" rel="noopener" style="min-height:52px;border-radius:12px;background:var(--card2);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:11px;color:var(--sub);text-decoration:none">${ic('ext')}<span>유튜브</span></a></div>
+  <div class="pctl"><button data-act="p-toggle" data-p="${pid}">${ic('play')}<span>재생</span></button><button data-act="p-restart" data-p="${pid}">${ic('restart')}<span>처음부터</span></button><button data-act="p-loop" data-p="${pid}" aria-pressed="false">${ic('repeat')}<span>구간 반복</span></button><button data-act="p-full" data-p="${pid}">${ic('full')}<span>전체 화면</span></button><a class="btnlike" href="${esc(openHref(v))}" ${isAndroid ? '' : 'target="_blank"'} rel="noopener" style="min-height:52px;border-radius:12px;background:var(--card2);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:11px;color:var(--sub);text-decoration:none">${ic('ext')}<span>유튜브</span></a></div>
   ${v.start || v.end ? `<p class="tiny" style="margin:-4px 0 8px">지정 구간: ${fmtMMSS(v.start) || '0:00'} ~ ${fmtMMSS(v.end) || '끝'}</p>` : ''}`;
 }
 const players = {};
@@ -1144,8 +1198,14 @@ function mountPlayer(pid, v) {
   const box = document.getElementById(pid + '-box'); if (!box) return;
   const ctl = { v, player: null, loop: false, playing: false, ready: false };
   players[pid] = ctl;
-  const fail = msg => { const b = document.getElementById(pid + '-box'); if (b) b.innerHTML = `<div class="perr"><div>${esc(msg)}</div><a class="btn sm primary" href="${esc(ytUrl(v.videoId, v.start))}" target="_blank" rel="noopener">${ic('ext', 'sm')} 유튜브에서 열기</a></div>`; };
-  if (!navigator.onLine) { fail('인터넷이 연결되지 않았어요. 유튜브 영상은 인터넷 연결이 필요해요.'); return ctl; }
+  const fail = msg => { const b = document.getElementById(pid + '-box'); if (b) b.innerHTML = `<div class="perr"><div>${esc(msg)}</div>${openLink(v)}</div>`; };
+  if (!navigator.onLine) { fail(`인터넷이 연결되지 않았어요. ${PLAT[v.platform]} 영상은 인터넷 연결이 필요해요.`); return ctl; }
+  if (isIG(v)) {
+    const el = document.getElementById(pid);
+    el.innerHTML = `<iframe src="https://www.instagram.com/${igPath(v)}/embed/" title="인스타그램 영상" loading="lazy" allowfullscreen allow="autoplay; encrypted-media; fullscreen; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
+    ctl.ready = true; ctl.ig = true;
+    return ctl;
+  }
   loadYT().then(() => {
     if (!document.getElementById(pid) || players[pid] !== ctl) return;
     const vars = { playsinline: 1, rel: 0, modestbranding: 1, start: v.start || 0 };
@@ -1155,7 +1215,7 @@ function mountPlayer(pid, v) {
       events: {
         onReady: () => {
           ctl.ready = true;
-          try { const t = ctl.player.getVideoData()?.title; const rec = vById(v.id); if (t && rec && !rec.title) { rec.title = t; save(); } } catch (e) { }
+          try { const t = ctl.player.getVideoData()?.title, du = Math.round(ctl.player.getDuration() || 0), rec = vById(v.id); let ch = false; if (t && rec && !rec.title) { rec.title = t; ch = true; } if (du && rec && rec.duration !== du) { rec.duration = du; ch = true; } if (ch) save(); } catch (e) { }
         },
         onStateChange: e => {
           ctl.playing = e.data === 1;
@@ -1171,6 +1231,7 @@ function mountPlayer(pid, v) {
 }
 function destroyPlayer(pid) { const c = players[pid]; if (c && c.player) { try { c.player.destroy(); } catch (e) { } } delete players[pid]; }
 const PA = {
+  'p-igreload': b => { const c = players[b.dataset.p], el = document.getElementById(b.dataset.p); if (c && el) { const f = el.querySelector('iframe'); if (f) f.src = f.src; } },
   'p-toggle': b => { const c = players[b.dataset.p]; if (!c || !c.ready) { toast('영상을 불러오는 중이에요.'); return; } c.playing ? c.player.pauseVideo() : c.player.playVideo(); },
   'p-restart': b => { const c = players[b.dataset.p]; if (!c || !c.ready) return; c.player.seekTo(c.v.start || 0, true); c.player.playVideo(); },
   'p-loop': b => { const c = players[b.dataset.p]; if (!c) return; c.loop = !c.loop; b.classList.toggle('on', c.loop); b.setAttribute('aria-pressed', c.loop); toast(c.loop ? '지정 구간을 반복 재생해요.' : '구간 반복을 껐어요.'); },
@@ -1184,6 +1245,7 @@ function playSheet(v) {
     ['소분류', v.subs.map(s => state.categories.flatMap(c => c.subs).find(x => x.id === s)?.name).filter(Boolean).join(', ')],
     ['유형', v.types.join(', ')], ['시점', v.timing.join(', ')],
     ['진행', [v.hold ? `${v.hold}초 유지` : '', v.reps ? `${v.reps}회` : '', `${v.sets}세트`, v.sides !== 'none' ? SIDES[v.sides] : ''].filter(Boolean).join(' · ')],
+    ['플랫폼', PLAT[v.platform] + (isIG(v) ? (v.igType === 'p' ? ' 게시물' : ' 릴스') : v.short ? ' 쇼츠' : '')], ['영상 길이', v.duration ? fmtLen(v.duration) : (isIG(v) ? '확인 불가' : '')], ['루틴 시간', v.autoSec ? `${v.autoSec}초 (직접 설정)` : '유형별 기본'],
     ['기구', v.equipment.map(eqName).join(', ')], ['효과', v.effect], ['주의', v.caution], ['메모', v.memo],
     ['자동 루틴', v.autoInclude ? '포함' : '제외']
   ].filter(x => x[1]);
@@ -1254,7 +1316,7 @@ function routineEditor(r, isNew = false) {
 }
 function pickVideo({ title, onPick, filter = () => true, empty = '등록된 영상이 없어요.' }) {
   const list = state.videos.filter(filter);
-  const rowH = v => `<button class="li" data-act="pick" data-id="${esc(v.id)}" data-q="${esc((vName(v) + ' ' + v.title + ' ' + catsOf(v).map(catName).join(' ')).toLowerCase())}" style="background:var(--card);border-radius:12px;margin-bottom:8px;padding:8px"><div class="thumb" style="width:84px;flex:none"><img src="${esc(thumbUrl(v.videoId))}" alt="" loading="lazy" onerror="this.style.visibility='hidden'"></div><div class="t"><b style="font-size:15px">${esc(vName(v))}</b><span>${catsOf(v).map(catName).join(', ')}${v.autoInclude ? '' : ' · 자동 루틴 제외'}</span></div>${ic('plus')}</button>`;
+  const rowH = v => `<button class="li" data-act="pick" data-id="${esc(v.id)}" data-q="${esc((vName(v) + ' ' + v.title + ' ' + catsOf(v).map(catName).join(' ')).toLowerCase())}" style="background:var(--card);border-radius:12px;margin-bottom:8px;padding:8px"><div class="thumb" style="width:84px;flex:none">${thumbImg(v)}</div><div class="t"><b style="font-size:15px">${esc(vName(v))}</b><span>${catsOf(v).map(catName).join(', ')}${v.autoInclude ? '' : ' · 자동 루틴 제외'}</span></div>${ic('plus')}</button>`;
   const sh = openSheet(title, list.length ? `<input type="search" id="pk-q" placeholder="검색" class="mb">${list.map(rowH).join('')}` : `<div class="empty">${esc(empty)}</div>`, {
     acts: { pick: b => { const v = vById(b.dataset.id); closeSheet(); onPick(v); } },
   });
@@ -1492,7 +1554,7 @@ function validateBackup(obj) {
   const d = obj.data;
   if (!d || typeof d !== 'object') return '백업 데이터가 없어요.';
   for (const k of ['videos', 'categories', 'routines', 'logs', 'feedback']) if (d[k] !== undefined && !Array.isArray(d[k])) return `'${k}' 데이터 형식이 올바르지 않아요.`;
-  if (d.videos && d.videos.some(v => !v || typeof v.videoId !== 'string' || !/^[A-Za-z0-9_-]{11}$/.test(v.videoId))) return '영상 데이터에 잘못된 항목이 있어요.';
+  if (d.videos && d.videos.some(v => !v || typeof v.videoId !== 'string' || !(v.platform === 'instagram' ? /^[A-Za-z0-9_-]{5,40}$/ : /^[A-Za-z0-9_-]{11}$/).test(v.videoId))) return '영상 데이터에 잘못된 항목이 있어요.';
   return null;
 }
 function doRestore() {
@@ -1832,7 +1894,7 @@ function drawRunner(force = false) {
     ${v.caution ? `<div class="note"><b>주의</b> ${esc(v.caution)}</div>` : ''}
     ${hasElbowCat(v) ? '<div class="note warn">팔꿈치 부상 이력: 의료진이 허용한 범위에서만 하세요.</div>' : ''}
     <p class="tiny center">아프면 바로 멈추세요. 억지로 늘리지 않아요.</p>
-    ${nv && st.kind !== 'trans' ? `<div class="nextp"><div class="thumb"><img src="${esc(thumbUrl(nv.videoId))}" alt="" onerror="this.style.visibility='hidden'"></div><div><span>다음 운동</span><b id="rn-next">${esc(vName(nv))}</b></div></div>` : st.kind === 'trans' ? '' : `<div class="nextp"><div><span>다음</span><b id="rn-next">마지막 운동이에요</b></div></div>`}`;
+    ${nv && st.kind !== 'trans' ? `<div class="nextp"><div class="thumb">${thumbImg(nv, false)}</div><div><span>다음 운동</span><b id="rn-next">${esc(vName(nv))}</b></div></div>` : st.kind === 'trans' ? '' : `<div class="nextp"><div><span>다음</span><b id="rn-next">마지막 운동이에요</b></div></div>`}`;
   // 영상은 운동이 바뀔 때만 새로 불러옴 (영상 재생 시간과 스트레칭 타이머는 별도)
   if (force || runner.curItem !== st.item) {
     if (runner.pid) destroyPlayer(runner.pid);
@@ -2020,7 +2082,7 @@ if (navigator.storage && navigator.storage.persist) navigator.storage.persist().
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => { }));
 }
-window.__TML = { get state() { return state; }, parseYT, recommend, fbRecommend, genWeek, ensurePlans, generate, routineSecs, buildSteps, validateBackup, migrate, runner };
+window.__TML = { get state() { return state; }, parseYT, parseVideo, openHref, recommend, fbRecommend, genWeek, ensurePlans, generate, routineSecs, buildSteps, validateBackup, migrate, runner };
 })();
 
 </script>
