@@ -1,7 +1,7 @@
 /* TAEHO MOBILITY LAB service worker
    - 인터넷 연결 시: 항상 최신 파일을 받아옴 (업데이트가 바로 반영)
    - 오프라인 시: 저장해 둔 앱 화면으로 실행 */
-const CACHE = 'tml-v4';
+const CACHE = 'tml-v5';
 const SHELL = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png', './icon-maskable.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).catch(() => {}).then(() => self.skipWaiting()));

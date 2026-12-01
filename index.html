@@ -331,7 +331,7 @@ hr{border:0;border-top:1px solid var(--line);margin:16px 0}
 
 /* ───────── 상수 ───────── */
 const APP_ID = 'taeho-mobility-lab';
-const SCHEMA = 2;
+const SCHEMA = 3;
 const DEFAULT_HOLD = 30; // 유지 시간·횟수 정보가 없는 영상의 기본 유지 시간(초)
 const MAX_AUTO_SETS = 3; // 목표 시간에 가깝게 할 때 늘릴 수 있는 최대 세트
 const KEY = 'taeho-mobility-lab:data';
@@ -460,7 +460,7 @@ function defaults() {
         D('가벼운 전신 회복', ['whole'], { minutes: 10, recovery: true })
       ]
     },
-    logs: [], restDays: {}, today: null, todayCache: null, session: null,
+    logs: [], restDays: {}, today: null, todayCache: null, session: null, feedback: [], weekPlans: {},
     mobility: {
       items: [
         { id: 'm-ankle', name: '발목 무릎 벽 터치 거리', kind: 'num-lr', unit: 'cm' },
@@ -508,6 +508,10 @@ function migrate(d) {
   o.videos.forEach(v => { delete v.approved; });
   o.routines = o.routines.filter(r => r && Array.isArray(r.items)).map(r => ({ id: r.id || uid(), name: r.name || '내 루틴', items: r.items.map(it => ({ uid: it.uid || uid(), vid: it.vid, hold: int(it.hold), reps: int(it.reps), sets: Math.max(1, int(it.sets, 1)), rest: int(it.rest), sides: SIDES[it.sides] ? it.sides : 'none' })), createdAt: r.createdAt || new Date().toISOString() }));
   if (!o.restDays || typeof o.restDays !== 'object') o.restDays = {};
+  if (!Array.isArray(o.feedback)) o.feedback = [];
+  o.feedback = o.feedback.filter(f => f && f.id && typeof f.text === 'string').map(f => ({ id: String(f.id), date: String(f.date || '').slice(0, 10) || ymd(new Date()), by: FB_BY.includes(f.by) ? f.by : '기타', byOther: String(f.byOther || ''), text: f.text, cats: Array.isArray(f.cats) ? f.cats.filter(c => typeof c === 'string') : [], importance: FB_IMP[f.importance] ? f.importance : 'normal', status: FB_ST[f.status] ? f.status : 'need', safety: !!f.safety, createdAt: f.createdAt || new Date().toISOString(), updatedAt: f.updatedAt || null, doneAt: f.doneAt || null }));
+  if (!o.weekPlans || typeof o.weekPlans !== 'object' || Array.isArray(o.weekPlans)) o.weekPlans = {};
+  Object.keys(o.weekPlans).forEach(k => { const w = o.weekPlans[k]; if (!w || !Array.isArray(w.days) || w.days.length !== 7) delete o.weekPlans[k]; });
   o.app = APP_ID; o.schemaVersion = SCHEMA;
   return o;
 }
@@ -585,16 +589,18 @@ function lastUsedMap() {
    - 부위별로 고르게, 최근에 덜 한 운동 먼저 (매일 조금씩 다르게)
    - 순서: 근육 풀기 → 가동성·동적 → 정적 → 호흡·회복으로 마무리
    - 목표 시간은 기준일 뿐, 정확히 맞추지 않음 */
-function generate({ cats, minutes, types = [], equip, exclude = [], recovery = false, shuffleAll = false }) {
+function generate({ cats, minutes, types = [], equip, exclude = [], recovery = false, shuffleAll = false, priority = [], relText = '' }) {
   const target = minutes * 60, ex = new Set(exclude), own = new Set(equip || ownedEq());
   const included = state.videos.filter(v => v.autoInclude);
   const okEq = v => v.equipment.every(e => own.has(e) || isBodyEq(e));
   const pool = included.filter(v => !v.cats.some(c => ex.has(c)) && okEq(v) && (!types.length || v.types.some(t => types.includes(t))));
-  const useCats = (cats.length ? cats : focusCats()).filter(c => !ex.has(c));
+  const useCats = [...new Set([...priority, ...(cats.length ? cats : focusCats())])].filter(c => !ex.has(c));
+  const relWords = String(relText).toLowerCase().split(/[^0-9a-z가-힣]+/).filter(w => w.length >= 2);
+  const rel = v => { if (!relWords.length) return 1; const t = [v.title, v.name, v.memo, v.effect].join(' ').toLowerCase(); return relWords.some(w => t.includes(w)) || v.cats.filter(c => priority.includes(c)).length > 1 ? 0 : 1; };
   const last = lastUsedMap();
   const score = v => (last[v.id] || '0000') + (v.fav ? '0' : '1') + (shuffleAll ? Math.random() : Math.random() * 0.01).toFixed(4);
   const recFirst = v => recovery && RECOVERY_TYPES.includes(rxType(v)) ? 0 : 1;
-  const buckets = useCats.map(c => pool.filter(v => v.cats.includes(c)).sort((a, b) => recFirst(a) - recFirst(b) || score(a).localeCompare(score(b))));
+  const buckets = useCats.map(c => pool.filter(v => v.cats.includes(c)).sort((a, b) => recFirst(a) - recFirst(b) || (priority.includes(c) ? rel(a) - rel(b) : 0) || score(a).localeCompare(score(b))));
   const used = new Set(), items = [], tr = S().transitionSec;
   const sum = () => items.reduce((a, it) => a + itemSecs(it), 0) + tr * Math.max(0, items.length - 1);
   const reserve = 75; // 마무리 호흡 자리
@@ -632,6 +638,7 @@ function generate({ cats, minutes, types = [], equip, exclude = [], recovery = f
   // 4) 순서 정리: 단계(풀기→가동성·동적→정적→호흡), 같은 단계 안에서는 부위 순서
   const catPos = v => { const i = useCats.findIndex(c => v.cats.includes(c)); return i < 0 ? 99 : i; };
   items.sort((a, b) => RX[a.rx].phase - RX[b.rx].phase || catPos(vById(a.vid)) - catPos(vById(b.vid)));
+  items.forEach(it => { if (priority.length && vById(it.vid).cats.some(c => priority.includes(c))) it.fb = true; });
   return {
     routine: { id: null, name: `${minutes}분 ${recovery ? '회복' : '스트레칭'} 루틴`, items },
     total: sum(), target, short: !items.length,
@@ -656,7 +663,8 @@ function targetLine(g) {
 function dayPlan(ds) {
   const p = state.plan;
   if (p.overrides[ds]) return { ...p.overrides[ds], override: true };
-  const d = parseYmd(ds);
+  const d = parseYmd(ds), wp = state.weekPlans && state.weekPlans[ymd(weekStart(d))];
+  if (wp) return { ...wp.days[dowIdx(d)], override: false, weekPlan: true };
   if (!p.repeat && p.anchorWeek && ymd(weekStart(d)) !== p.anchorWeek) return null;
   return { ...p.template[dowIdx(d)], override: false };
 }
@@ -697,15 +705,16 @@ function resolveToday(force = false) {
       return { kind: 'routine', plan: p, label, routine: { ...clone(r), items: clone(items) }, cats: routineCats({ items }), excluded: removed, saved: true };
     }
   }
-  const key = JSON.stringify({ ds, cats, minutes, recovery, exclude, eq: ownedEq(), vids: state.videos.map(v => v.id + v.autoInclude + v.hold + v.reps + v.cats.join() + v.equipment.join()).join('|') });
+  const priority = (p.fbCats || []).filter(c => cats.includes(c)), relText = (p.fb || []).map(fbById).filter(Boolean).map(f => f.text).join(' ');
+  const key = JSON.stringify({ ds, cats, minutes, recovery, exclude, priority, relText, eq: ownedEq(), vids: state.videos.map(v => v.id + v.autoInclude + v.hold + v.reps + v.cats.join() + v.equipment.join()).join('|') });
   if (force || !state.todayCache || state.todayCache.key !== key) {
-    const g = generate({ cats, minutes, exclude, recovery, shuffleAll: force });
+    const g = generate({ cats, minutes, exclude, recovery, shuffleAll: force, priority, relText });
     g.routine.name = label;
     state.todayCache = { key, g };
     save();
   }
   const g = state.todayCache.g;
-  return { kind: 'routine', plan: p, label, routine: g.routine, cats, minutes, gen: g, auto: true };
+  return { kind: 'routine', plan: p, label, routine: g.routine, cats, minutes, gen: g, auto: true, fb: (p.fb || []).map(fbById).filter(f => f && f.status !== 'done') };
 }
 
 /* 카테고리 추천 */
@@ -820,6 +829,7 @@ function renderChrome() {
   $('#nav').innerHTML = TABS.map(([id, label, icon]) => `<button class="${ui.tab === id ? 'on' : ''}" data-act="tab" data-tab="${id}" aria-label="${label}" ${ui.tab === id ? 'aria-current="page"' : ''}>${ic(icon)}<span>${label}</span></button>`).join('');
 }
 function render() {
+  try { ensurePlans(); } catch (e) { }
   renderChrome();
   const v = { home: vHome, videos: vVideos, routines: vRoutines, plan: vPlan, settings: vSettings }[ui.tab] || vHome;
   $('#view').innerHTML = v();
@@ -859,11 +869,12 @@ function vHome() {
     const items = r.routine.items, secs = routineSecs(r.routine);
     const cats = r.auto ? r.cats : r.cats;
     h += `<span class="tag">${ic('bolt', 'sm')} 오늘의 스트레칭</span><h2>${esc(r.label)}</h2><div class="chips" style="gap:6px">${cats.map(c => `<span class="pill lime">${esc(catName(c))}</span>`).join('')}</div>`;
+    if (r.fb && r.fb.length) h += `<p class="small" style="margin:8px 0 0;color:var(--lime)">피드백 반영: ${r.fb.map(f => esc(fbShort(f))).join(' / ')}</p>`;
     h += `<div class="meta"><div><b>${r.auto ? r.minutes : Math.round(secs / 60) || 0}분</b><span>${r.auto ? '목표 시간' : '예상 시간'}</span></div><div><b>${items.length}개</b><span>구성 운동</span></div><div><b>${items.length ? Math.max(1, Math.round(secs / 60)) : 0}분</b><span>계산 시간</span></div></div>`;
     if (r.excluded) h += `<p class="small muted">통증·제한 부위 운동 ${r.excluded}개를 뺐어요.</p>`;
     if (items.length) {
       h += `<button class="btn primary big block" data-act="start-today">${ic('play')} 오늘의 스트레칭 시작</button>`;
-      h += `<details class="mt"><summary class="small muted" style="cursor:pointer">구성 보기</summary><div class="mt">${items.map((it, i) => `<div class="small" style="padding:4px 0">${i + 1}. ${esc(vName(vById(it.vid)))} <span class="muted">· ${it.rx ? RX[it.rx].label + ' · ' : ''}${it.hold}초${it.sides === 'both' ? ' 좌우' : ''}${it.sets > 1 ? ' ×' + it.sets : ''}</span></div>`).join('')}</div></details>`;
+      h += `<details class="mt"><summary class="small muted" style="cursor:pointer">구성 보기</summary><div class="mt">${items.map((it, i) => `<div class="small" style="padding:4px 0">${i + 1}. ${esc(vName(vById(it.vid)))} <span class="muted">· ${it.fb ? '<b style="color:var(--lime)">피드백</b> · ' : ''}${it.rx ? RX[it.rx].label + ' · ' : ''}${it.hold}초${it.sides === 'both' ? ' 좌우' : ''}${it.sets > 1 ? ' ×' + it.sets : ''}</span></div>`).join('')}</div></details>`;
       if (r.auto) h += `<div class="row2 mt"><button class="btn sm ghost" data-act="regen-today">${ic('repeat', 'sm')} 다시 구성</button><button class="btn sm ghost" data-act="save-today">루틴으로 저장</button></div>`;
       if (r.auto && targetLine(r.gen)) h += `<p class="small muted" style="margin:10px 0 0">${esc(targetLine(r.gen))}</p>`;
       h += `<p class="tiny mt">시간이 부족하면 중간에 멈춰도 괜찮아요. 20분을 꼭 채우지 않아도 돼요.</p>`;
@@ -872,6 +883,7 @@ function vHome() {
     }
   }
   h += `</div>`;
+  h += homeFeedbackCard();
   // 이번 주
   const ws = weekStart(d); let done = 0;
   const week = DOW.map((w, i) => { const dd = ymd(addDays(ws, i)), st = dayStatus(dd); if (st === 'done' || st === 'partial') done++; return `<div class="d"><span>${w}</span><div class="dot ${st === 'done' ? 'done' : st === 'partial' ? 'partial' : st === 'rest' ? 'rest' : ''} ${dd === ds ? 'today' : ''}">${st === 'done' ? ic('check', 'sm') : addDays(ws, i).getDate()}</div></div>`; }).join('');
@@ -953,6 +965,7 @@ function vPlan() {
   let h = `<div class="page-title">주간 계획표</div>`;
   h += `<div class="wnav"><button class="icon-btn" data-act="week" data-d="-1" aria-label="이전 주">${ic('left')}</button><div class="center"><b>${base.getMonth() + 1}/${base.getDate()} – ${end.getMonth() + 1}/${end.getDate()}</b><div class="tiny">${ui.weekOffset === 0 ? '이번 주' : ui.weekOffset < 0 ? `${-ui.weekOffset}주 전` : `${ui.weekOffset}주 후`}</div></div><button class="icon-btn" data-act="week" data-d="1" aria-label="다음 주">${ic('right')}</button></div>`;
   if (ui.weekOffset !== 0) h += `<button class="btn sm ghost block mb" data-act="week" data-d="0">이번 주로</button>`;
+  h += weekBanner(ymd(base));
   for (let i = 0; i < 7; i++) {
     const d = addDays(base, i), ds = ymd(d), p = dayPlan(ds), st = dayStatus(ds);
     let title, sub;
@@ -965,7 +978,8 @@ function vPlan() {
     }
     const logs = logsOn(ds);
     if (logs.length) sub += ` · 운동 ${fmtDur(logs.reduce((a, l) => a + l.seconds, 0))}`;
-    h += `<button class="day ${ds === td ? 'is-today' : ''}" data-act="day" data-ds="${ds}"><div class="dw"><b>${d.getDate()}</b><span>${DOW[i]}</span></div><div class="dc"><b>${esc(title)}</b><span>${esc(sub)}</span></div><div style="display:flex;flex-direction:column;gap:4px;align-items:flex-end">${st !== 'plan' ? `<span class="st ${st}">${ST_LABEL[st]}</span>` : ''}${p && p.override ? '<span class="st ov">이 날만</span>' : ''}</div></button>`;
+    const pfb = p && p.mode !== 'rest' ? (p.fb || []).map(fbById).filter(Boolean) : [];
+    h += `<button class="day ${ds === td ? 'is-today' : ''}" data-act="day" data-ds="${ds}"><div class="dw"><b>${d.getDate()}</b><span>${DOW[i]}</span></div><div class="dc"><b>${esc(title)}</b><span>${esc(sub)}</span>${pfb.length ? `<span style="display:block;color:var(--lime);font-size:12px;margin-top:2px">피드백 반영: ${pfb.map(f => esc(fbShort(f))).join(' / ')}</span>` : ''}</div><div style="display:flex;flex-direction:column;gap:4px;align-items:flex-end">${st !== 'plan' ? `<span class="st ${st}">${ST_LABEL[st]}</span>` : ''}${p && p.override ? '<span class="st ov">이 날만</span>' : ''}</div></button>`;
   }
   h += `<div class="card mt"><div class="tgl"><div class="t"><b>매주 계획 반복</b><span>끄면 지정한 주에만 기본 계획이 적용돼요</span></div>${sw('repeat', state.plan.repeat, 'data-act-change="plan-repeat"')}</div></div>`;
   h += `<p class="tiny">요일을 누르면 집중 부위, 루틴 연결, 휴식일을 바꾸고 그날의 운동 기록을 볼 수 있어요.</p>`;
@@ -978,7 +992,7 @@ function vSettings() {
   const wakeOK = 'wakeLock' in navigator, voiceOK = 'speechSynthesis' in window;
   let h = `<div class="page-title">설정</div>`;
   h += `<div class="sec-title">기본 정보</div><div class="list">${li('set-profile', '앱 이름 · 사용자 이름', `${esc(s.appName)} · ${esc(s.userName)}`)}${li('set-times', '기본 운동 시간', `${s.defaultMinutes}분 · 세트 휴식 ${s.restSec}초 · 전환 ${s.transitionSec}초`)}</div>`;
-  h += `<div class="sec-title">운동 관리</div><div class="list">${li('open-cats', '카테고리 관리', `${state.categories.length}개 · 추가·수정·삭제·순서 변경`)}${li('open-focus', '집중 관리 부위', focusCats().map(catName).join(', ') || '없음')}${li('open-restrict', '운동 제한 부위', s.restricted.map(catName).join(', ') || '없음')}${li('open-eq', '운동기구 관리', `보유 ${ownedEq().length}개`)}${li('open-mob', '가동성 변화 기록', `월 1회 정도 · 기록 ${state.mobility.records.length}개`)}</div>`;
+  h += `<div class="sec-title">운동 관리</div><div class="list">${li('open-cats', '카테고리 관리', `${state.categories.length}개 · 추가·수정·삭제·순서 변경`)}${li('open-focus', '집중 관리 부위', focusCats().map(catName).join(', ') || '없음')}${li('open-restrict', '운동 제한 부위', s.restricted.map(catName).join(', ') || '없음')}${li('open-eq', '운동기구 관리', `보유 ${ownedEq().length}개`)}${li('open-fb', '지도자 피드백', `진행 중 ${state.feedback.filter(f => f.status !== 'done').length}개 · 전체 ${state.feedback.length}개`)}${li('open-mob', '가동성 변화 기록', `월 1회 정도 · 기록 ${state.mobility.records.length}개`)}</div>`;
   h += `<div class="sec-title">안내 · 화면</div><div class="card">
     <div class="tgl"><div class="t"><b>음성 안내</b><span>${voiceOK ? '좌우 전환·휴식·다음 운동을 말로 알려줘요' : '이 브라우저는 음성 안내를 지원하지 않아요'}</span></div>${sw('voice', s.voice && voiceOK, `data-act-change="set-bool" ${voiceOK ? '' : 'disabled'}`)}</div>
     <div class="tgl"><div class="t"><b>알림음</b><span>카운트다운과 단계 전환 때 소리</span></div>${sw('beep', s.beep, 'data-act-change="set-bool"')}</div>
@@ -1286,7 +1300,8 @@ function daySheet(ds) {
   const sh = openSheet(`${d.getMonth() + 1}/${d.getDate()} ${DOW[i]}요일`, '', { full: true, foot: `<button class="btn primary block big" data-act="dy-save">저장</button>` });
   const root = sh.el, body = $('.sheet-body', root);
   const draw = () => {
-    body.innerHTML = `${logs.length ? `<div class="card"><h3>운동 기록</h3>${logs.map(l => `<div class="mob-rec"><span>${esc(l.routineName)}<br><span class="tiny">${(l.items || []).map(x => esc(x.name)).join(', ') || '완료한 운동 없음'}</span></span><span class="muted" style="text-align:right;flex:none">${fmtDur(l.seconds)}<br>${l.status === 'done' ? '완료' : '일부 완료'}</span></div>`).join('')}</div>` : ''}
+    const dfb = (cur.fb || []).map(fbById).filter(Boolean);
+    body.innerHTML = `${dfb.length && o.mode !== 'rest' ? `<div class="note ok"><b>반영된 피드백</b><br>${dfb.map(f => `· ${esc(fbShort(f))} → ${f.cats.filter(c => (cur.fbCats || []).includes(c)).map(catName).join(', ')}`).join('<br>')}</div>` : ''}${logs.length ? `<div class="card"><h3>운동 기록</h3>${logs.map(l => `<div class="mob-rec"><span>${esc(l.routineName)}<br><span class="tiny">${(l.items || []).map(x => esc(x.name)).join(', ') || '완료한 운동 없음'}</span></span><span class="muted" style="text-align:right;flex:none">${fmtDur(l.seconds)}<br>${l.status === 'done' ? '완료' : '일부 완료'}</span></div>`).join('')}</div>` : ''}
     <div class="field"><div class="lab">적용 범위</div><div class="row2"><button class="btn sm ${o.scope === 'week' ? 'primary' : ''}" data-act="dy-scope" data-v="week">매주 ${DOW[i]}요일</button><button class="btn sm ${o.scope === 'date' ? 'primary' : ''}" data-act="dy-scope" data-v="date">이 날짜만</button></div></div>
     <div class="field"><div class="lab">계획 종류</div><div class="row3"><button class="btn sm ${o.mode === 'auto' ? 'primary' : ''}" data-act="dy-mode" data-v="auto">자동 루틴</button><button class="btn sm ${o.mode === 'routine' ? 'primary' : ''}" data-act="dy-mode" data-v="routine">저장 루틴</button><button class="btn sm ${o.mode === 'rest' ? 'primary' : ''}" data-act="dy-mode" data-v="rest">휴식일</button></div></div>
     <div class="field"><label class="lab" for="dy-label">계획 이름</label><input id="dy-label" type="text" value="${esc(o.label || '')}" placeholder="예) 발목·종아리"></div>
@@ -1306,8 +1321,13 @@ function daySheet(ds) {
       read();
       if (o.mode === 'routine' && !o.routineId) { toast('연결할 루틴을 골라 주세요.'); return; }
       const out = { label: o.label, cats: o.cats, mode: o.mode, minutes: o.minutes, routineId: o.mode === 'routine' ? o.routineId : null, recovery: !!o.recovery };
-      if (o.scope === 'date') state.plan.overrides[ds] = out;
-      else { state.plan.template[i] = out; delete state.plan.overrides[ds]; if (!state.plan.repeat) state.plan.anchorWeek = ymd(weekStart(d)); }
+      const fbCats = o.mode === 'rest' ? [] : (cur.fbCats || []).filter(c => o.cats.includes(c));
+      const withFb = { ...out, fbCats, fb: (cur.fb || []).filter(id => { const f = fbById(id); return f && f.cats.some(c => fbCats.includes(c)); }) };
+      if (o.scope === 'date') state.plan.overrides[ds] = withFb;
+      else {
+        state.plan.template[i] = out; delete state.plan.overrides[ds]; if (!state.plan.repeat) state.plan.anchorWeek = ymd(weekStart(d));
+        const wp = state.weekPlans[ymd(weekStart(d))]; if (wp && wp.confirmed) wp.days[i] = withFb; // 확정된 주는 사용자가 고친 이 요일만 반영
+      }
       save(); closeSheet(); render(); toast('계획을 저장했어요.');
     }
   });
@@ -1471,7 +1491,7 @@ function validateBackup(obj) {
   if (obj.schemaVersion > SCHEMA) return '더 새로운 버전의 앱에서 만든 백업이에요. 앱을 업데이트한 뒤 복원해 주세요.';
   const d = obj.data;
   if (!d || typeof d !== 'object') return '백업 데이터가 없어요.';
-  for (const k of ['videos', 'categories', 'routines', 'logs']) if (d[k] !== undefined && !Array.isArray(d[k])) return `'${k}' 데이터 형식이 올바르지 않아요.`;
+  for (const k of ['videos', 'categories', 'routines', 'logs', 'feedback']) if (d[k] !== undefined && !Array.isArray(d[k])) return `'${k}' 데이터 형식이 올바르지 않아요.`;
   if (d.videos && d.videos.some(v => !v || typeof v.videoId !== 'string' || !/^[A-Za-z0-9_-]{11}$/.test(v.videoId))) return '영상 데이터에 잘못된 항목이 있어요.';
   return null;
 }
@@ -1483,19 +1503,204 @@ function doRestore() {
     let obj; try { obj = JSON.parse(await file.text()); } catch (e) { toast('JSON 파일을 읽을 수 없어요.'); return; }
     const err = validateBackup(obj); if (err) { await ask(err, { title: '복원할 수 없어요', ok: '확인' }); return; }
     const d = obj.data;
-    if (!await ask(`백업 날짜: ${(obj.exportedAt || '').slice(0, 10) || '알 수 없음'}\n영상 ${(d.videos || []).length}개 · 루틴 ${(d.routines || []).length}개 · 운동 기록 ${(d.logs || []).length}개\n\n지금 기기의 데이터를 이 백업으로 덮어쓸까요? 현재 데이터는 사라져요.`, { title: '데이터 복원', ok: '덮어쓰고 복원', danger: true })) return;
+    if (!await ask(`백업 날짜: ${(obj.exportedAt || '').slice(0, 10) || '알 수 없음'}\n영상 ${(d.videos || []).length}개 · 루틴 ${(d.routines || []).length}개 · 운동 기록 ${(d.logs || []).length}개 · 피드백 ${(d.feedback || []).length}개\n\n지금 기기의 데이터를 이 백업으로 덮어쓸까요? 현재 데이터는 사라져요.`, { title: '데이터 복원', ok: '덮어쓰고 복원', danger: true })) return;
     stopRunner(false);
     state = migrate(d); save(); render(); toast('복원했어요.');
   };
   inp.click();
 }
 function doReset() {
-  const sh = openSheet('전체 초기화', `<div class="note warn" style="margin-top:0">영상, 루틴, 계획표, 운동 기록, 가동성 기록, 설정이 <b>모두 삭제</b>되고 되돌릴 수 없어요. 먼저 백업을 권장해요.</div><button class="btn block mb" data-act="rs-backup">먼저 백업하기</button><div class="field"><label class="lab" for="rs-in">확인을 위해 <b style="color:var(--ink)">초기화</b> 라고 입력하세요</label><input id="rs-in" type="text" autocomplete="off"></div><button class="btn danger block" data-act="rs-go">전체 초기화</button>`, {
+  const sh = openSheet('전체 초기화', `<div class="note warn" style="margin-top:0">영상, 루틴, 계획표, 운동 기록, 가동성 기록, 지도자 피드백, 설정이 <b>모두 삭제</b>되고 되돌릴 수 없어요. 먼저 백업을 권장해요.</div><button class="btn block mb" data-act="rs-backup">먼저 백업하기</button><div class="field"><label class="lab" for="rs-in">확인을 위해 <b style="color:var(--ink)">초기화</b> 라고 입력하세요</label><input id="rs-in" type="text" autocomplete="off"></div><button class="btn danger block" data-act="rs-go">전체 초기화</button>`, {
     acts: {
       'rs-backup': () => doBackup(),
       'rs-go': () => { if ($('#rs-in', sh.el).value.trim() !== '초기화') { toast('"초기화"라고 입력해 주세요.'); return; } stopRunner(false); state = defaults(); save(); closeSheet(); go('home'); toast('초기화했어요.'); }
     }
   });
+}
+
+/* ───────── 지도자 피드백 ───────── */
+const FB_BY = ['감독님', '코치님', 'PT 선생님', '기타'];
+const FB_IMP = { focus: '집중 개선', normal: '일반 개선', watch: '지속 관찰' };
+const FB_ST = { need: '개선 필요', doing: '개선 중', watch: '지속 관찰', done: '개선 완료' };
+const FB_W = { focus: 3, normal: 2, watch: 1 };
+/* 지도자 피드백 표현 → 관련 부위 (키워드 기반, AI 분석 아님) */
+const FB_KW = [
+  [['무릎이 안쪽', '무릎 안쪽', '무릎이 모', '무릎 모이', '무릎이 말', '안짱'], ['hip', 'pelvis', 'foot']],
+  [['팔자', '발끝이 바깥', '발이 바깥', '발끝 방향'], ['hip', 'foot']],
+  [['뒤꿈치', '까치발', '앉았다 일어', '쪼그려', '스쿼트'], ['foot', 'calf', 'hip']],
+  [['스텝', '발 스피드', '발이 느', '발이 무거', '풋워크', '첫발', '스타트', '순발력', '주루', '발놀림'], ['foot', 'calf', 'hip']],
+  [['보폭', '스트라이드', '다리 벌', '내딛'], ['hip', 'quad', 'adduct']],
+  [['골반', '하체 회전', '힙 회전', '엉덩이 회전', '하체가 안 돌', '하체 쓰'], ['hip', 'pelvis']],
+  [['중심 이동', '체중 이동', '무게 중심', '밸런스', '균형', '중심이 무너', '흔들'], ['hip', 'pelvis', 'foot']],
+  [['몸통 회전', '상체 회전', '상체가 빨리', '상체가 먼저', '꼬임', '어깨가 빨리 열', '어깨 열', '회전이 부족'], ['tspine', 'hip']],
+  [['팔 스윙', '팔 각도', '팔이 늦', '팔 높이', '릴리스', '팔로우', '팔 끝까지', '팔이 안 나'], ['shoulder', 'tspine']],
+  [['구부정', '등이 굽', '거북목', '자세가 굽', '허리가 굽'], ['tspine', 'back']],
+  [['피로', '피곤', '지쳐', '회복이 느', '컨디션'], ['whole']],
+  [['허벅지 뒤', '오금'], ['ham']], [['허벅지 앞'], ['quad']], [['허벅지 안쪽', '사타구니'], ['adduct']]
+];
+const SAFETY_KW = ['통증', '아프', '아파', '아픔', '아팠', '부상', '다쳤', '다치', '다침', '염증', '부었', '붓기', '병원', '진료', '재활', '삐었', '삐끗', '염좌', '골절', '시큰', '저리', '저림', '쑤시', '찌릿', '파열', '인대', '깁스', '치료'];
+function fbRecommend(text) {
+  const t = String(text || '').toLowerCase(), cats = new Set(recommend(text).cats);
+  FB_KW.forEach(([kws, cs]) => { if (kws.some(k => t.includes(k))) cs.forEach(c => cat(c) && cats.add(c)); });
+  const safety = SAFETY_KW.some(k => t.includes(k)) || (t.includes('팔꿈치'));
+  return { cats: [...cats], safety };
+}
+const fbById = id => state.feedback.find(f => f.id === id);
+const fbShort = f => f ? `${f.by === '기타' ? (f.byOther || '기타') : f.by} · ${f.text.replace(/\s+/g, ' ').slice(0, 18)}${f.text.length > 18 ? '…' : ''}` : '';
+const fbWeight = f => f.status === 'done' ? 0 : f.status === 'watch' ? 1 : (FB_W[f.importance] || 2);
+const fbEligible = () => state.feedback.filter(f => f.status !== 'done' && !f.safety && f.cats.some(c => cat(c) && !S().restricted.includes(c)));
+const fbSig = () => JSON.stringify([fbEligible().map(f => [f.id, f.status, f.importance, f.cats]), state.plan.template, S().restricted, S().defaultMinutes]);
+function fbVideoCount(c) { return state.videos.filter(v => v.autoInclude && v.cats.includes(c)).length; }
+function fbShortage(cats) { return [...new Set(cats)].map(c => ({ c, n: fbVideoCount(c) })).filter(x => x.n < 2); }
+function shortageHtml(list) {
+  if (!list.length) return '';
+  return `<div class="note warn">피드백 관련 영상이 부족해요: ${list.map(x => `<b>${esc(catName(x.c))}</b> ${x.n}개`).join(', ')}. 영상 메뉴에서 이 부위 영상을 추가하면 계획에 더 잘 반영돼요.<div class="mt"><button class="btn sm" data-act="tab" data-tab="videos">${ic('plus', 'sm')} 영상 추가하러 가기</button></div></div>`;
+}
+
+/* 주간 계획 생성: 기본 계획(운동 시간·휴식일 유지)에 피드백 부위를 균형 있게 더함 */
+function genWeek(mon, confirmed = false) {
+  const base = state.plan.template.map(t => ({ ...clone(t), cats: (t.cats || []).slice(), fbCats: [], fb: [] }));
+  const autoDays = base.map((d, i) => d.mode === 'auto' ? i : -1).filter(i => i >= 0);
+  const fbs = fbEligible(), w = {}, src = {};
+  fbs.forEach(f => f.cats.filter(c => cat(c) && !S().restricted.includes(c)).forEach(c => { w[c] = Math.max(w[c] || 0, fbWeight(f)); (src[c] = src[c] || []).push(f.id); }));
+  const order = Object.keys(w).sort((a, b) => w[b] - w[a] || src[b].length - src[a].length);
+  const added = base.map(() => 0), MAX_DAYS = Math.min(3, autoDays.length), MAX_ADD = 2, MAX_CATS = 4;
+  for (const c of order) {
+    let need = Math.min(w[c], MAX_DAYS);
+    const has = autoDays.filter(i => base[i].cats.includes(c));
+    for (const i of has) { if (need <= 0) break; base[i].fbCats.push(c); need--; }
+    while (need > 0) {
+      const cand = autoDays.filter(i => !base[i].recovery && !base[i].cats.includes(c) && added[i] < MAX_ADD && base[i].cats.length < MAX_CATS); // 회복일에는 부위를 더하지 않음
+      if (!cand.length) break;
+      const near = i => base.some((d, j) => Math.abs(j - i) === 1 && d.cats.includes(c)) ? 5 : 0;
+      cand.sort((a, b) => (added[a] * 10 + near(a) + base[a].cats.length) - (added[b] * 10 + near(b) + base[b].cats.length) || a - b);
+      const i = cand[0];
+      base[i].cats.push(c); base[i].fbCats.push(c); added[i]++; need--;
+    }
+  }
+  base.forEach(d => { d.fb = fbs.filter(f => f.cats.some(c => d.fbCats.includes(c))).map(f => f.id); });
+  return { monday: mon, createdAt: new Date().toISOString(), confirmed, sig: fbSig(), days: base, shortage: fbShortage(order) };
+}
+/* 이번 주가 된 계획은 자동 확정, 다음 주 초안은 피드백이 바뀌면 자동 갱신 (확정된 계획은 그대로) */
+function ensurePlans() {
+  const thisMon = ymd(weekStart(new Date())), nextMon = ymd(addDays(weekStart(new Date()), 7));
+  let changed = false;
+  Object.values(state.weekPlans).forEach(wp => { if (wp.monday <= thisMon && !wp.confirmed) { wp.confirmed = true; changed = true; } });
+  const wp = state.weekPlans[nextMon];
+  if (!fbEligible().length) { if (wp && !wp.confirmed) { delete state.weekPlans[nextMon]; changed = true; } }
+  else if (!wp || (!wp.confirmed && wp.sig !== fbSig())) { state.weekPlans[nextMon] = genWeek(nextMon); changed = true; }
+  if (changed) save();
+}
+function weekBanner(mon) {
+  const thisMon = ymd(weekStart(new Date())), wp = state.weekPlans[mon], el = fbEligible();
+  if (mon < thisMon) return wp ? `<div class="note"><b>피드백 반영 계획</b>이었던 주예요.</div>` : '';
+  if (wp) {
+    const fbs = [...new Set(wp.days.flatMap(d => d.fb))].map(fbById).filter(Boolean);
+    const stale = wp.sig !== fbSig();
+    return `<div class="card"><h3>${ic('check', 'sm')} 피드백 반영 계획 <span class="st ${wp.confirmed ? 'done' : 'partial'}">${wp.confirmed ? '확정' : '초안'}</span></h3><p class="small muted" style="margin:0 0 8px">${fbs.length ? `반영된 피드백 ${fbs.length}개: ${fbs.map(f => esc(fbShort(f))).join(' / ')}` : '반영할 피드백이 없어 기본 계획과 같아요.'}</p>${stale && wp.confirmed ? '<p class="small" style="color:var(--warn);margin:0 0 8px">확정 후 피드백이 바뀌었어요. 원하면 재생성하세요.</p>' : ''}${!wp.confirmed ? '<p class="tiny" style="margin:0 0 8px">초안은 피드백이 바뀌면 자동으로 갱신돼요. 확정하면 더 이상 바뀌지 않아요.</p>' : ''}<div class="row3">${wp.confirmed ? '' : `<button class="btn sm primary" data-act="wk-confirm" data-mon="${mon}">확정</button>`}<button class="btn sm" data-act="wk-regen" data-mon="${mon}">${ic('repeat', 'sm')} 재생성</button><button class="btn sm ghost" data-act="wk-clear" data-mon="${mon}">기본 계획</button></div></div>${shortageHtml(fbShortage(wp.days.flatMap(d => d.fbCats)))}`;
+  }
+  if (el.length) return `<div class="note">진행 중인 피드백 ${el.length}개가 이 주 계획에는 아직 반영되지 않았어요.<div class="mt"><button class="btn sm primary" data-act="wk-regen" data-mon="${mon}">피드백 반영해 계획 만들기</button></div></div>`;
+  return '';
+}
+
+/* 피드백 목록 화면 */
+function feedbackSheet() {
+  const sh = openSheet('지도자 피드백', '', { full: true, foot: `<button class="btn primary block big" data-act="fb-new">${ic('plus')} 피드백 등록</button>` });
+  const body = $('.sheet-body', sh.el);
+  let filter = 'open';
+  const draw = () => {
+    const list = state.feedback.filter(f => filter === 'all' || (filter === 'done' ? f.status === 'done' : f.status !== 'done')).sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
+    const nextMon = ymd(addDays(weekStart(new Date()), 7)), wp = state.weekPlans[nextMon];
+    const inNext = new Set(wp ? wp.days.flatMap(d => d.fb) : []);
+    const safetyN = state.feedback.filter(f => f.safety && f.status !== 'done').length;
+    body.innerHTML = `<p class="small muted" style="margin-top:0">피드백은 이 휴대폰에만 저장되고 GitHub에는 올라가지 않아요. 개선 완료 전까지 다음 주 계획에 계속 반영돼요.</p>
+    ${safetyN ? `<div class="note warn"><b>확인 필요 ${safetyN}개</b> — 통증·부상 관련 피드백은 운동을 자동 배정하지 않아요. 보호자·의료진과 상의하세요.</div>` : ''}
+    <div class="chips mb">${[['open', '진행 중'], ['done', '개선 완료'], ['all', '전체']].map(([k, l]) => chip(k, `${l} <span class="n">${state.feedback.filter(f => k === 'all' || (k === 'done' ? f.status === 'done' : f.status !== 'done')).length}</span>`, filter === k, 'data-act="fb-filter"')).join('')}</div>
+    ${list.length ? list.map(f => `<div class="card" style="background:var(--card2)">
+      <div class="spread"><span class="small muted">${esc(f.date)} · ${esc(f.by === '기타' ? (f.byOther || '기타') : f.by)}</span><span class="pill ${f.importance === 'focus' ? 'lime' : ''}">${FB_IMP[f.importance]}</span></div>
+      <p style="margin:8px 0;white-space:pre-line;line-height:1.5">${esc(f.text)}</p>
+      <div>${f.cats.map(c => `<span class="pill lime">${esc(catName(c))}</span>`).join('') || '<span class="pill" style="color:var(--warn)">부위 선택 필요</span>'}${f.safety ? '<span class="pill" style="color:var(--danger)">확인 필요 · 자동 배정 안 함</span>' : ''}${f.status !== 'done' && !f.safety && f.cats.length ? `<span class="pill">${inNext.has(f.id) ? '다음 주 계획 반영' : '반영 대기'}</span>` : ''}</div>
+      <div class="chips mt" style="gap:6px">${Object.entries(FB_ST).map(([k, l]) => `<button type="button" class="chip ${f.status === k ? 'on' : ''}" style="min-height:34px;font-size:13px;padding:0 10px" data-act="fb-status" data-id="${esc(f.id)}" data-v="${k}">${l}</button>`).join('')}</div>
+      ${f.safety ? `<div class="row2 mt"><button class="btn sm ghost" data-act="fb-restrict" data-id="${esc(f.id)}" ${f.cats.length ? '' : 'disabled'}>부위를 운동 제한으로</button><button class="btn sm ghost" data-act="fb-edit" data-id="${esc(f.id)}">확인·수정</button></div>` : ''}
+      <div class="row2 mt"><button class="btn sm" data-act="fb-edit" data-id="${esc(f.id)}">${ic('edit', 'sm')} 수정</button><button class="btn sm" data-act="fb-del" data-id="${esc(f.id)}">${ic('trash', 'sm')} 삭제</button></div>
+    </div>`).join('') : `<div class="empty"><b>${filter === 'done' ? '개선 완료된 피드백이 없어요' : '등록된 피드백이 없어요'}</b>감독님·코치님·PT 선생님의 피드백을 적어 두면 관련 부위가 다음 주 계획에 반영돼요.</div>`}
+    ${shortageHtml(fbShortage(fbEligible().flatMap(f => f.cats)))}`;
+  };
+  const after = msg => { ensurePlans(); save(); draw(); render(); if (msg) toast(msg); };
+  Object.assign(sh.acts, {
+    'fb-filter': b => { filter = b.dataset.val; draw(); },
+    'fb-new': () => feedbackForm(null, () => after()),
+    'fb-edit': b => feedbackForm(fbById(b.dataset.id), () => after()),
+    'fb-status': b => { const f = fbById(b.dataset.id); f.status = b.dataset.v; f.updatedAt = new Date().toISOString(); f.doneAt = f.status === 'done' ? new Date().toISOString() : null; after(f.status === 'done' ? '개선 완료! 기록에는 남아 있어요.' : `${FB_ST[f.status]}(으)로 바꿨어요.`); },
+    'fb-del': async b => { const f = fbById(b.dataset.id); if (!await ask('이 피드백을 삭제할까요?\n개선 기록을 남기려면 삭제 대신 "개선 완료"를 눌러 주세요.', { ok: '삭제', danger: true })) return; state.feedback = state.feedback.filter(x => x.id !== f.id); after('삭제했어요.'); },
+    'fb-restrict': async b => { const f = fbById(b.dataset.id); if (!await ask(`${f.cats.map(catName).join(', ')} 부위를 운동 제한 부위로 설정할까요?\n자동 루틴과 오늘의 루틴에서 빠져요. 설정에서 다시 풀 수 있어요.`, { ok: '제한 설정' })) return; S().restricted = [...new Set([...S().restricted, ...f.cats])]; after('운동 제한 부위로 설정했어요.'); }
+  });
+  draw();
+  return sh;
+}
+/* 피드백 등록·수정 */
+function feedbackForm(existing, onSaved) {
+  const isNew = !existing;
+  const f = existing ? clone(existing) : { id: uid(), date: todayStr(), by: '코치님', byOther: '', text: '', cats: [], importance: 'normal', status: 'need', safety: false, createdAt: new Date().toISOString() };
+  const st = { touched: !isNew, safetyTouched: !isNew, rec: { cats: [], safety: false } };
+  const sh = openSheet(isNew ? '피드백 등록' : '피드백 수정', '', { full: true, foot: `<button class="btn primary block big" data-act="ff-save">${isNew ? '등록' : '수정 저장'}</button>` });
+  const root = sh.el, body = $('.sheet-body', root);
+  const catsHtml = () => `${state.categories.filter(c => c.id !== 'uncat').map(c => chip(c.id, esc(c.name), f.cats.includes(c.id), 'data-act="ff-cat"', st.rec.cats.includes(c.id) ? 'rec' : '')).join('')}`;
+  const recNote = () => !f.text.trim() ? '내용을 입력하면 관련 부위를 추천해요.' : st.rec.cats.length ? `키워드 추천: ${st.rec.cats.map(catName).join(', ')} (테두리 표시) — 맞지 않으면 직접 고쳐 주세요.` : '추천할 부위를 찾지 못했어요. 관련 부위를 직접 골라 주세요.';
+  body.innerHTML = `
+    <div class="field"><label class="lab" for="ff-date">날짜</label><input id="ff-date" type="date" value="${esc(f.date)}"></div>
+    <div class="field"><div class="lab">제공자</div><div class="chips" id="ff-by">${FB_BY.map(b => chip(b, b, f.by === b, 'data-act="ff-by"')).join('')}</div><div id="ff-other-wrap" class="mt" style="${f.by === '기타' ? '' : 'display:none'}"><input id="ff-other" type="text" placeholder="예) 트레이너, 아빠" value="${esc(f.byOther || '')}"></div></div>
+    <div class="field"><label class="lab" for="ff-text">피드백 내용</label><textarea id="ff-text" rows="4" placeholder="예) 수비 스텝 때 무릎이 안쪽으로 모여요. 발목이 뻣뻣해요.">${esc(f.text)}</textarea></div>
+    <div class="field"><div class="lab">관련 운동 부위</div><p class="tiny" id="ff-recnote" style="margin:0 0 8px">${esc(recNote())}</p><div class="chips" id="ff-cats">${catsHtml()}</div></div>
+    <div class="field"><div class="lab">중요도</div><div class="chips" id="ff-imp">${Object.entries(FB_IMP).map(([k, l]) => chip(k, l, f.importance === k, 'data-act="ff-imp"')).join('')}</div></div>
+    <div class="field"><div class="lab">개선 상태</div><div class="chips" id="ff-st">${Object.entries(FB_ST).map(([k, l]) => chip(k, l, f.status === k, 'data-act="ff-st"')).join('')}</div></div>
+    <div class="card" style="background:var(--card2)"><div class="tgl"><div class="t"><b>통증·부상 관련</b><span>켜져 있으면 운동을 자동 배정하지 않고 '확인 필요'로 표시해요. "부상 예방"처럼 잘못 감지되면 꺼 주세요.</span></div>${sw('ff-safety', f.safety)}</div></div>
+    <p class="tiny">부위 추천은 입력한 문장의 키워드로만 해요. 내용을 분석하는 AI가 아니에요.</p>`;
+  const refresh = () => {
+    st.rec = fbRecommend(f.text);
+    if (!st.touched) f.cats = st.rec.cats.slice();
+    if (!st.safetyTouched) { f.safety = st.rec.safety; const s = $('input[name="ff-safety"]', root); if (s) s.checked = f.safety; }
+    $('#ff-cats', root).innerHTML = catsHtml(); $('#ff-recnote', root).textContent = recNote();
+  };
+  if (!isNew) st.rec = fbRecommend(f.text);
+  let tm;
+  sh.onInput = e => {
+    if (e.target.id === 'ff-text') { f.text = e.target.value; clearTimeout(tm); tm = setTimeout(refresh, 300); }
+    if (e.target.name === 'ff-safety' && e.type === 'change') { f.safety = e.target.checked; st.safetyTouched = true; }
+  };
+  const pick = (grp, key) => b => { f[key] = b.dataset.val; $$(`#${grp} .chip`, root).forEach(x => x.classList.toggle('on', x === b)); };
+  Object.assign(sh.acts, {
+    'ff-by': b => { pick('ff-by', 'by')(b); $('#ff-other-wrap', root).style.display = f.by === '기타' ? '' : 'none'; },
+    'ff-imp': pick('ff-imp', 'importance'), 'ff-st': pick('ff-st', 'status'),
+    'ff-cat': b => { st.touched = true; const c = b.dataset.val; f.cats = f.cats.includes(c) ? f.cats.filter(x => x !== c) : [...f.cats, c]; b.classList.toggle('on'); },
+    'ff-save': () => {
+      f.text = $('#ff-text', root).value.trim(); f.date = $('#ff-date', root).value || todayStr(); f.byOther = f.by === '기타' ? $('#ff-other', root).value.trim() : '';
+      if (!f.text) { toast('피드백 내용을 입력해 주세요.'); return; }
+      f.updatedAt = isNew ? null : new Date().toISOString();
+      f.doneAt = f.status === 'done' ? (f.doneAt || new Date().toISOString()) : null;
+      const i = state.feedback.findIndex(x => x.id === f.id);
+      if (i >= 0) state.feedback[i] = f; else state.feedback.push(f);
+      ensurePlans(); save(); closeSheet(); onSaved && onSaved();
+      toast(f.safety ? '저장했어요. 통증·부상 관련이라 운동은 자동 배정하지 않아요.' : !f.cats.length ? '저장했어요. 관련 부위를 고르면 계획에 반영돼요.' : f.status === 'done' ? '저장했어요.' : '저장했어요. 다음 주 계획에 반영돼요.');
+    }
+  });
+  if (isNew) setTimeout(() => $('#ff-text', root)?.focus(), 250);
+}
+function homeFeedbackCard() {
+  const open = state.feedback.filter(f => f.status !== 'done');
+  const focus = open.filter(f => f.importance === 'focus' && !f.safety);
+  const safety = open.filter(f => f.safety);
+  const recent = state.feedback.slice().sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)).slice(0, 2);
+  const nextMon = ymd(addDays(weekStart(new Date()), 7)), wp = state.weekPlans[nextMon];
+  const nFb = wp ? new Set(wp.days.flatMap(d => d.fb)).size : 0;
+  let h = `<div class="card"><h3>지도자 피드백 <button class="more" data-act="open-fb">전체 ${state.feedback.length} ${ic('right', 'sm')}</button></h3>`;
+  if (!state.feedback.length) h += `<p class="small muted" style="margin:0 0 12px">감독님·코치님·PT 선생님 피드백을 적어 두면 관련 부위가 다음 주 계획에 자동으로 반영돼요.</p>`;
+  if (focus.length) h += `<div class="lab small muted" style="margin-bottom:6px">현재 집중 개선</div>${focus.slice(0, 3).map(f => `<div class="mob-rec"><span><b style="color:var(--lime)">●</b> ${esc(fbShort(f))}</span><span class="pill">${FB_ST[f.status]}</span></div>`).join('')}`;
+  if (safety.length) h += `<div class="note warn">통증·부상 관련 피드백 ${safety.length}개는 확인 필요예요. 운동을 자동 배정하지 않아요.</div>`;
+  if (recent.length) h += `<div class="lab small muted" style="margin:10px 0 6px">최근 피드백</div>${recent.map(f => `<div class="mob-rec"><span>${esc(f.date.slice(5).replace('-', '/'))} · ${esc(fbShort(f))}</span><span class="tiny">${FB_ST[f.status]}</span></div>`).join('')}`;
+  if (state.feedback.length) h += `<p class="small" style="margin:10px 0 0">${wp ? `${ic('check', 'sm')} 다음 주 계획에 피드백 ${nFb}개 반영 (${wp.confirmed ? '확정' : '초안'})` : fbEligible().length ? '다음 주 계획 반영 대기' : '다음 주에 반영할 피드백 없음'}</p>`;
+  h += `<div class="row2 mt"><button class="btn sm primary" data-act="fb-quick">${ic('plus', 'sm')} 피드백 등록</button><button class="btn sm" data-act="plan-next">다음 주 계획</button></div></div>`;
+  return h;
 }
 
 /* ───────── 소리·음성·화면 유지 ───────── */
@@ -1743,6 +1948,19 @@ const A = {
   'open-cats': catManager, 'open-focus': () => catToggleSheet('focus'), 'open-restrict': () => catToggleSheet('restrict'),
   'open-eq': eqSheet, 'open-mob': mobilitySheet,
   backup: doBackup, restore: doRestore, reset: doReset,
+  'open-fb': () => feedbackSheet(),
+  'fb-quick': () => feedbackForm(null, () => render()),
+  'plan-next': () => { ui.weekOffset = 1; go('plan'); },
+  'wk-confirm': b => { const wp = state.weekPlans[b.dataset.mon]; if (!wp) return; wp.confirmed = true; save(); render(); toast('계획을 확정했어요. 이제 자동으로 바뀌지 않아요.'); },
+  'wk-regen': async b => {
+    const mon = b.dataset.mon, wp = state.weekPlans[mon];
+    if (!fbEligible().length) { toast('반영할 진행 중 피드백이 없어요. (부위 선택·통증 확인 필요 항목 제외)'); return; }
+    const hasOv = Object.keys(state.plan.overrides).filter(k => k >= mon && k <= ymd(addDays(parseYmd(mon), 6))).length;
+    if (!await ask(`이 주 계획을 현재 피드백 기준으로 다시 만들까요?\n기본 계획의 운동 시간과 휴식일은 그대로 유지돼요.${hasOv ? `\n'이 날만' 바꾼 ${hasOv}일은 그대로 둬요.` : ''}`, { ok: '재생성' })) return;
+    const conf = wp ? wp.confirmed : mon <= ymd(weekStart(new Date()));
+    state.weekPlans[mon] = genWeek(mon, conf); state.todayCache = null; save(); render(); toast('피드백을 반영해 계획을 만들었어요.');
+  },
+  'wk-clear': async b => { if (!await ask('이 주를 피드백 반영 없이 기본 계획으로 되돌릴까요?\n다음 주 초안은 피드백이 있으면 다시 자동으로 만들어질 수 있어요.', { ok: '되돌리기' })) return; delete state.weekPlans[b.dataset.mon]; if (b.dataset.mon === ymd(addDays(weekStart(new Date()), 7))) state.weekPlans[b.dataset.mon] = { ...genWeek(b.dataset.mon, true), days: state.plan.template.map(t => ({ ...clone(t), fbCats: [], fb: [] })), cleared: true }; state.todayCache = null; save(); render(); toast('기본 계획으로 되돌렸어요.'); },
   'test-sound': () => { audioUnlock(); pickVoice(); beep(880, 0.12, 2); setTimeout(() => say('왼쪽 시작. 소리 테스트예요.'), 350); if (!S().beep && !S().voice) toast('음성 안내와 알림음이 모두 꺼져 있어요.'); },
   install: async () => { if (!deferredInstall) return; deferredInstall.prompt(); try { await deferredInstall.userChoice; } catch (e) { } deferredInstall = null; render(); }
 };
@@ -1802,7 +2020,7 @@ if (navigator.storage && navigator.storage.persist) navigator.storage.persist().
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => { }));
 }
-window.__TML = { get state() { return state; }, parseYT, recommend, generate, routineSecs, buildSteps, validateBackup, migrate, runner };
+window.__TML = { get state() { return state; }, parseYT, recommend, fbRecommend, genWeek, ensurePlans, generate, routineSecs, buildSteps, validateBackup, migrate, runner };
 })();
 
 </script>
