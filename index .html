@@ -556,44 +556,85 @@ function routineCats(r) { const set = new Set(); liveItems(r).forEach(it => cats
 
 /* 자동 루틴: '자동 루틴 포함'이 켜진 영상만 사용. 영상 길이와 무관하게
    유지 시간·횟수·세트로 운동 시간을 계산하고, 목표 시간은 기준으로만 사용 */
-function generate({ cats, minutes, types = [], equip, exclude = [], recovery = false }) {
+/* 운동 유형별 기본 처방 — 자동 루틴은 영상의 시간·횟수·세트 설정을 쓰지 않고 이 기준으로 구성 */
+const RX = {
+  '폼롤러·근육 이완': { hold: 45, sets: 1, phase: 0, max: 2,  label: '풀기' },
+  '관절 가동성 운동': { hold: 30, sets: 1, phase: 1, max: 2,  label: '가동성' },
+  '동적 스트레칭': { hold: 30, sets: 1, phase: 1, max: 2,  label: '동적' },
+  '정적 스트레칭': { hold: 30, sets: 2, phase: 2, max: 3,  label: '정적' },
+  '호흡·회복': { hold: 60, sets: 1, phase: 3, max: 1,  label: '호흡·회복' }
+};
+const RX_ORDER = ['호흡·회복', '폼롤러·근육 이완', '관절 가동성 운동', '동적 스트레칭', '정적 스트레칭'];
+function rxType(v) {
+  const t = RX_ORDER.find(x => v.types.includes(x));
+  if (t) return t;
+  const rec = recommend([v.title, v.name].join(' ')).types; // 유형이 비어 있으면 제목 키워드로 추정
+  return RX_ORDER.find(x => rec.includes(x)) || '정적 스트레칭';
+}
+function rxItem(v) {
+  const t = rxType(v), r = RX[t];
+  return { uid: uid(), vid: v.id, hold: r.hold, reps: 0, sets: r.sets, rest: r.sets > 1 ? S().restSec : 0, sides: v.sides || 'none', rx: t };
+}
+function lastUsedMap() {
+  const m = {};
+  state.logs.forEach(l => (l.items || []).forEach(x => { if (!m[x.vid] || m[x.vid] < l.date) m[x.vid] = l.date; }));
+  return m;
+}
+/* 자동 루틴: 오늘 부위(카테고리)에 맞춰 영상을 고르고 좋은 순서로 배치
+   - 영상 길이·영상별 시간 설정은 무시, 운동 유형별 기본 처방 사용
+   - 부위별로 고르게, 최근에 덜 한 운동 먼저 (매일 조금씩 다르게)
+   - 순서: 근육 풀기 → 가동성·동적 → 정적 → 호흡·회복으로 마무리
+   - 목표 시간은 기준일 뿐, 정확히 맞추지 않음 */
+function generate({ cats, minutes, types = [], equip, exclude = [], recovery = false, shuffleAll = false }) {
   const target = minutes * 60, ex = new Set(exclude), own = new Set(equip || ownedEq());
   const included = state.videos.filter(v => v.autoInclude);
-  const pool = included.filter(v =>
-    !v.cats.some(c => ex.has(c)) &&
-    v.equipment.every(e => own.has(e) || isBodyEq(e)) &&
-    (!types.length || v.types.some(t => types.includes(t))));
-  const useCats = cats.length ? cats : focusCats();
-  const prefer = v => recovery && v.types.some(t => RECOVERY_TYPES.includes(t)) ? 0 : 1;
-  const buckets = useCats.map(c => shuffle(pool.filter(v => v.cats.includes(c))).sort((a, b) => prefer(a) - prefer(b)));
-  const used = new Set(), items = []; let total = 0, progress = true;
-  const tr = () => items.length ? S().transitionSec : 0;
-  // 1) 부위별로 번갈아 운동 추가 (목표 시간에 도달하면 멈춤, 약간 넘는 것은 허용)
-  while (progress && total < target) {
+  const okEq = v => v.equipment.every(e => own.has(e) || isBodyEq(e));
+  const pool = included.filter(v => !v.cats.some(c => ex.has(c)) && okEq(v) && (!types.length || v.types.some(t => types.includes(t))));
+  const useCats = (cats.length ? cats : focusCats()).filter(c => !ex.has(c));
+  const last = lastUsedMap();
+  const score = v => (last[v.id] || '0000') + (v.fav ? '0' : '1') + (shuffleAll ? Math.random() : Math.random() * 0.01).toFixed(4);
+  const recFirst = v => recovery && RECOVERY_TYPES.includes(rxType(v)) ? 0 : 1;
+  const buckets = useCats.map(c => pool.filter(v => v.cats.includes(c)).sort((a, b) => recFirst(a) - recFirst(b) || score(a).localeCompare(score(b))));
+  const used = new Set(), items = [], tr = S().transitionSec;
+  const sum = () => items.reduce((a, it) => a + itemSecs(it), 0) + tr * Math.max(0, items.length - 1);
+  const reserve = 75; // 마무리 호흡 자리
+  // 1) 부위별로 번갈아 하나씩
+  let progress = true;
+  while (progress && sum() < target - reserve) {
     progress = false;
     for (const b of buckets) {
-      if (total >= target) break;
       while (b.length && used.has(b[0].id)) b.shift();
       if (!b.length) continue;
-      const v = b.shift(), it = itemFromVideo(v), add = itemSecs(it) + tr();
-      if (total + add <= target * 1.25 || !items.length) { items.push(it); used.add(v.id); total += add; progress = true; }
+      const it = rxItem(b[0]), add = itemSecs(it) + (items.length ? tr : 0);
+      if (items.length && sum() + add > target * 1.2) { b.shift(); continue; }
+      items.push(it); used.add(b.shift().id); progress = true;
+      if (sum() >= target - reserve) break;
     }
   }
-  // 2) 영상이 적어 목표보다 많이 짧으면, 짧은 운동의 세트를 늘려 목표에 가깝게 (최대 3세트)
+  // 2) 마무리 호흡·회복 운동 1개 (오늘 부위에 없으면 다른 회복 영상에서)
+  if (items.length && !items.some(it => it.rx === '호흡·회복')) {
+    const cool = pool.filter(v => !used.has(v.id) && rxType(v) === '호흡·회복').sort((a, b) => score(a).localeCompare(score(b)))[0]
+      || included.filter(v => !used.has(v.id) && okEq(v) && !v.cats.some(c => ex.has(c)) && rxType(v) === '호흡·회복')[0];
+    if (cool) { items.push(rxItem(cool)); used.add(cool.id); }
+  }
+  // 3) 영상이 적어 목표보다 많이 짧으면 정적·가동성 운동의 세트를 늘림 (최대 3세트)
   let grew = true;
-  while (items.length && total < target * 0.85 && grew) {
+  while (items.length && sum() < target * 0.85 && grew) {
     grew = false;
-    for (const it of items) {
-      if (total >= target * 0.85) break;
-      if (it.sets >= MAX_AUTO_SETS) continue;
-      const before = itemSecs(it); it.sets += 1; const add = itemSecs(it) - before;
-      if (total + add > target * 1.15) { it.sets -= 1; continue; }
-      total += add; grew = true;
+    for (const it of items.slice().sort((a, b) => (RX[a.rx].phase === 2 ? 0 : 1) - (RX[b.rx].phase === 2 ? 0 : 1))) {
+      if (sum() >= target * 0.85) break;
+      if (it.sets >= Math.min(MAX_AUTO_SETS, RX[it.rx].max)) continue;
+      it.sets += 1; if (it.sets > 1 && !it.rest) it.rest = S().restSec;
+      if (sum() > target * 1.15) { it.sets -= 1; continue; }
+      grew = true;
     }
   }
+  // 4) 순서 정리: 단계(풀기→가동성·동적→정적→호흡), 같은 단계 안에서는 부위 순서
+  const catPos = v => { const i = useCats.findIndex(c => v.cats.includes(c)); return i < 0 ? 99 : i; };
+  items.sort((a, b) => RX[a.rx].phase - RX[b.rx].phase || catPos(vById(a.vid)) - catPos(vById(b.vid)));
   return {
     routine: { id: null, name: `${minutes}분 ${recovery ? '회복' : '스트레칭'} 루틴`, items },
-    total, target, short: !items.length,
+    total: sum(), target, short: !items.length,
     stats: { all: state.videos.length, included: included.length, pool: pool.length }
   };
 }
@@ -658,7 +699,7 @@ function resolveToday(force = false) {
   }
   const key = JSON.stringify({ ds, cats, minutes, recovery, exclude, eq: ownedEq(), vids: state.videos.map(v => v.id + v.autoInclude + v.hold + v.reps + v.cats.join() + v.equipment.join()).join('|') });
   if (force || !state.todayCache || state.todayCache.key !== key) {
-    const g = generate({ cats, minutes, exclude, recovery });
+    const g = generate({ cats, minutes, exclude, recovery, shuffleAll: force });
     g.routine.name = label;
     state.todayCache = { key, g };
     save();
@@ -822,7 +863,7 @@ function vHome() {
     if (r.excluded) h += `<p class="small muted">통증·제한 부위 운동 ${r.excluded}개를 뺐어요.</p>`;
     if (items.length) {
       h += `<button class="btn primary big block" data-act="start-today">${ic('play')} 오늘의 스트레칭 시작</button>`;
-      h += `<details class="mt"><summary class="small muted" style="cursor:pointer">구성 보기</summary><div class="mt">${items.map((it, i) => `<div class="small" style="padding:4px 0">${i + 1}. ${esc(vName(vById(it.vid)))} <span class="muted">· ${fmtDur(itemSecs(it))}</span></div>`).join('')}</div></details>`;
+      h += `<details class="mt"><summary class="small muted" style="cursor:pointer">구성 보기</summary><div class="mt">${items.map((it, i) => `<div class="small" style="padding:4px 0">${i + 1}. ${esc(vName(vById(it.vid)))} <span class="muted">· ${it.rx ? RX[it.rx].label + ' · ' : ''}${it.hold}초${it.sides === 'both' ? ' 좌우' : ''}${it.sets > 1 ? ' ×' + it.sets : ''}</span></div>`).join('')}</div></details>`;
       if (r.auto) h += `<div class="row2 mt"><button class="btn sm ghost" data-act="regen-today">${ic('repeat', 'sm')} 다시 구성</button><button class="btn sm ghost" data-act="save-today">루틴으로 저장</button></div>`;
       if (r.auto && targetLine(r.gen)) h += `<p class="small muted" style="margin:10px 0 0">${esc(targetLine(r.gen))}</p>`;
       h += `<p class="tiny mt">시간이 부족하면 중간에 멈춰도 괜찮아요. 20분을 꼭 채우지 않아도 돼요.</p>`;
@@ -897,7 +938,7 @@ function vRoutines() {
   h += resumeBanner();
   h += `<div class="presets">${[[5, '간편 회복', true], [10, '간편 스트레칭'], [20, '기본 스트레칭'], [0, '사용자 지정']].map(([m, l, rec]) => `<button class="preset" data-act="auto-gen" data-min="${m}" data-rec="${rec ? 1 : 0}"><b>${m ? m + '분' : '직접'}</b><span>${l}</span></button>`).join('')}</div>`;
   h += `<div class="row2 mb"><button class="btn primary" data-act="auto-gen" data-min="${S().defaultMinutes}">${ic('bolt')} 자동 구성</button><button class="btn" data-act="new-routine">${ic('plus')} 직접 만들기</button></div>`;
-  h += `<p class="tiny mb">자동 구성은 <b style="color:var(--ink)">자동 루틴 포함</b>이 켜진 영상으로 만들어요. 5·10·20분은 목표 시간이에요.</p>`;
+  h += `<p class="tiny mb">자동 구성은 <b style="color:var(--ink)">자동 루틴 포함</b>이 켜진 영상으로 만들어요. 5·10·20분은 목표 시간이에요. 풀기 → 가동성 → 정적 → 호흡 순서로 짜요.</p>`;
   if (!state.routines.length) h += `<div class="empty"><b>저장된 루틴이 없어요</b>위 버튼으로 자동 구성하거나 직접 만들어 보세요.</div>`;
   h += state.routines.map(r => {
     const n = liveItems(r).length, secs = routineSecs(r);
@@ -975,7 +1016,7 @@ function videoForm(existing, prefillUrl = '') {
     <div class="field"><div class="lab">운동 유형</div><div class="chips" data-group="types">${TYPES.map(t => chip(t, t, v.types.includes(t), 'data-act="fchip"')).join('')}</div></div>
     <div class="field"><div class="lab">운동 시점</div><div class="chips" data-group="timing">${TIMINGS.map(t => chip(t, t, v.timing.includes(t), 'data-act="fchip"')).join('')}</div></div>
     <div class="field"><div class="lab">시간 · 횟수</div><div class="grid3"><div><label for="f-hold">유지 시간(초)</label><input id="f-hold" type="number" min="0" inputmode="numeric" value="${v.hold || ''}" placeholder="예) 30"></div><div><label for="f-reps">반복 횟수</label><input id="f-reps" type="number" min="0" inputmode="numeric" value="${v.reps || ''}" placeholder="예) 10"></div><div><label for="f-sets">세트 수</label><input id="f-sets" type="number" min="1" inputmode="numeric" value="${v.sets || 1}"></div></div>
-      <div class="holdp">${[15, 30, 45, 60].map(s => `<button type="button" data-act="fhold" data-s="${s}" class="${v.hold === s ? 'on' : ''}">${s}초</button>`).join('')}</div><p class="tiny" style="margin:6px 0 0">유지 시간이 있으면 타이머로, 반복 횟수만 있으면 완료 버튼으로 진행해요. 둘 다 비워 두면 자동 루틴에서는 기본 30초 유지로 써요. 영상 길이는 상관없어요.</p></div>
+      <div class="holdp">${[15, 30, 45, 60].map(s => `<button type="button" data-act="fhold" data-s="${s}" class="${v.hold === s ? 'on' : ''}">${s}초</button>`).join('')}</div><p class="tiny" style="margin:6px 0 0">유지 시간이 있으면 타이머로, 반복 횟수만 있으면 완료 버튼으로 진행해요. 자동 루틴은 이 값과 영상 길이를 쓰지 않고, 운동 유형에 맞는 기본 시간으로 구성해요. 직접 만든 루틴에는 이 값이 쓰여요.</p></div>
     <div class="field"><label class="lab" for="f-sides">좌우 구분</label><select id="f-sides">${Object.entries(SIDES).map(([k, l]) => `<option value="${k}" ${v.sides === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
     <div class="field"><div class="lab">필요 운동기구</div><div class="chips" data-group="equipment">${state.equipment.map(e => chip(e.id, esc(e.name), v.equipment.includes(e.id), 'data-act="fchip"')).join('')}</div></div>
     <div class="field"><div class="lab">영상 구간 (선택)</div><div class="grid2"><div><label for="f-start">시작 (분:초)</label><input id="f-start" type="text" inputmode="numeric" placeholder="0:00" value="${esc(fmtMMSS(v.start))}"></div><div><label for="f-end">종료 (분:초)</label><input id="f-end" type="text" inputmode="numeric" placeholder="끝까지" value="${esc(fmtMMSS(v.end))}"></div></div><p class="tiny" style="margin:6px 0 0">같은 영상의 다른 운동 구간은 시작·종료 시간을 다르게 해서 따로 저장할 수 있어요.</p></div>
@@ -1230,7 +1271,7 @@ function autoGenSheet(minutes, recovery = false) {
   Object.assign(sh.acts, {
     'ag-chip': b => { const g = b.closest('[data-group]').dataset.group, k = { 'ag-cats': 'cats', 'ag-types': 'types', 'ag-eq': 'equip' }[g]; o[k] = toggle(o[k], b.dataset.val); b.classList.toggle('on'); },
     'ag-min': b => { if (b.dataset.val === 'c') { o.custom = true; } else { o.custom = false; o.minutes = +b.dataset.val; } draw(); },
-    'ag-go': () => { if (!o.cats.length) { toast('부위를 하나 이상 골라 주세요.'); return; } o.g = generate({ cats: o.cats, minutes: o.minutes, types: o.types, equip: o.equip, exclude: S().restricted, recovery: o.recovery }); if (o.recovery) o.g.routine.name = `${o.minutes}분 간편 회복`; drawRes(); $('#ag-res', root).scrollIntoView({ behavior: 'smooth', block: 'start' }); },
+    'ag-go': () => { if (!o.cats.length) { toast('부위를 하나 이상 골라 주세요.'); return; } o.g = generate({ cats: o.cats, minutes: o.minutes, types: o.types, equip: o.equip, exclude: S().restricted, recovery: o.recovery, shuffleAll: !!o.g }); if (o.recovery) o.g.routine.name = `${o.minutes}분 간편 회복`; drawRes(); $('#ag-res', root).scrollIntoView({ behavior: 'smooth', block: 'start' }); },
     'ag-save': () => { const r = { ...clone(o.g.routine), id: uid(), name: ($('#ag-name', root)?.value || '').trim() || o.g.routine.name, createdAt: new Date().toISOString() }; state.routines.push(r); save(); closeSheet(); go('routines'); toast('루틴을 저장했어요.'); },
     'ag-run': () => { const r = { ...clone(o.g.routine), name: ($('#ag-name', root)?.value || '').trim() || o.g.routine.name }; closeSheet(); startRunner(r, null); }
   });
