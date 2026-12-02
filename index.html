@@ -456,7 +456,7 @@ function defaults() {
   return {
     app: APP_ID, schemaVersion: SCHEMA, createdAt: new Date().toISOString(),
     settings: { appName: 'TAEHO MOBILITY LAB', userName: '권태호', defaultMinutes: 20, restSec: 10, switchSec: 5, transitionSec: 10, voice: true, beep: true, wakeLock: true, restricted: [], restrictRegions: [] },
-    exDose: {},
+    exDose: {}, catalogVersion: CATALOG_VERSION,
     schedule: [['train', 20], ['train', 20], ['train', 20], ['train', 20], ['train', 20], ['train', 20], ['rest', 20]].map(([kind, minutes]) => ({ kind, minutes })), plans2: {},
     categories: [
       C('foot', '발·발목', ['발목 굽힘 가동성', '발바닥', '발 아치', '발가락 가동성', '아킬레스건']),
@@ -552,6 +552,7 @@ function migrate(d) {
   Object.keys(o.plans2).forEach(k => { const w = o.plans2[k]; if (!w || !Array.isArray(w.days) || w.days.length !== 7) delete o.plans2[k]; });
   o.feedback.forEach(f => { if (!Array.isArray(f.areas)) { const a = new Set(f.cats.map(c => CAT_TO_AREA[c]).filter(Boolean)); AREAS.forEach(x => { if (AREA_KW[x.id].some(k => f.text.includes(k))) a.add(x.id); }); f.areas = [...a]; } else f.areas = f.areas.filter(x => AREA[x]); });
   if (!o.exDose || typeof o.exDose !== 'object' || Array.isArray(o.exDose)) o.exDose = {};
+  o.catalogVersion = typeof d.catalogVersion === 'number' ? d.catalogVersion : 0; // 예전 데이터는 0 → 새 운동 병합 실행
   o.feedback.forEach(f => { if (!f.areas.includes('rotation') && AREA_KW.rotation.some(k => f.text.includes(k))) f.areas.push('rotation'); });
   o.app = APP_ID; o.schemaVersion = SCHEMA;
   return o;
@@ -1585,7 +1586,7 @@ function doRestore() {
     const d = obj.data;
     if (!await ask(`백업 날짜: ${(obj.exportedAt || '').slice(0, 10) || '알 수 없음'}\n영상 ${(d.videos || []).length}개 · 루틴 ${(d.routines || []).length}개 · 운동 기록 ${(d.logs || []).length}개 · 피드백 ${(d.feedback || []).length}개\n\n지금 기기의 데이터를 이 백업으로 덮어쓸까요? 현재 데이터는 사라져요.`, { title: '데이터 복원', ok: '덮어쓰고 복원', danger: true })) return;
     stopRunner(false);
-    state = migrate(d); save(); render(); toast('복원했어요.');
+    state = migrate(d); save(); try { ensurePlans2(); mergeCatalog(); } catch (e) { } render(); toast('복원했어요.');
   };
   inp.click();
 }
@@ -2093,14 +2094,14 @@ const EX = [
     src: ['pep'], regions: ['무릎', '발목', '고관절'], kw: ['감속', '멈추', '서는', '방향 전환', '방향전환', '무릎이 안쪽']
   }),
   /* 흉추·전신 회복 */
-  X('rec-openbook', 'recovery', 6, '오픈 북 흉추 회전', 'Open Book Thoracic Rotation', {
+  X('rec-openbook', 'recovery', 6, '오픈북 흉추 회전', 'Open Book Thoracic Rotation', {
     purpose: '옆으로 누워 위쪽 팔을 책 펼치듯 열며 등(흉추)을 부드럽게 회전해요.',
     baseball: '투구·타격의 몸통 회전에 쓰이는 등 부위를 가볍게 움직이는 정리 운동이에요.',
     setup: '옆으로 누워 무릎을 90도로 굽혀 포개고, 두 팔을 앞으로 나란히 뻗어요.',
     steps: ['위쪽 팔을 천장을 지나 반대쪽으로 천천히 열어요.', '시선은 손을 따라가고 무릎은 붙인 채 유지해요.', '2초 멈췄다가 돌아와요. 반대쪽도 해요.'],
     d: { sets: 1, reps: 8, hold: 0, sides: 'both', rest: 0, rs: 4 }, level: 1, space: '매트 1장', gear: ['요가매트'],
     mistakes: ['무릎이 같이 따라 열림', '팔을 억지로 바닥에 누름'], cautions: ['어깨가 아프면 팔 범위를 줄여요.'],
-    src: [], regions: ['허리·등', '어깨·팔꿈치'], kw: ['몸통 회전', '상체 회전', '흉추', '등이 굽', '구부정', '회전']
+    src: ['sakata19'], also: ['rotation'], regions: ['허리·등', '어깨·팔꿈치'], kw: ['몸통 회전', '상체 회전', '흉추', '등이 굽', '구부정', '회전', '흉추 회전']
   }),
   X('rec-croc', 'recovery', 6, '엎드려 복식 호흡', 'Crocodile Breathing (Prone Diaphragmatic Breathing)', {
     purpose: '엎드려 배와 옆구리로 천천히 숨 쉬며 운동을 마무리해요.',
@@ -2114,7 +2115,7 @@ const EX = [
 ];
 /* 몸통 회전·회전 협응력 */
 EX.push(
-  X('rot-quadt', 'rotation', 1, '네발 기기 흉추 회전', 'Quadruped Thoracic Rotation', {
+  X('rot-quadt', 'rotation', 1, '네발기기 흉추 회전', 'Quadruped Thoracic Rotation', {
     purpose: '골반을 고정한 채 등(흉추)만 회전시키는 범위를 늘리는 연습이에요. 흉추 회전 가동성 운동이에요.',
     baseball: '투구·타격에서 골반이 멈춘 뒤 상체가 따라 도는 회전에 등 부위 회전이 쓰여요.',
     setup: '매트에 네발 기기 자세를 해요. 엉덩이를 발뒤꿈치 쪽으로 조금 보내면 허리가 덜 돌아가요.',
@@ -2124,7 +2125,7 @@ EX.push(
     cautions: ['허리나 어깨가 아프면 범위를 줄여요. 끝 범위에서 억지로 누르지 않아요.'],
     src: ['sakata19'], regions: ['허리·등'], kw: ['몸통 회전', '상체 회전', '흉추', '등 회전', '회전이 부족']
   }),
-  X('rot-hkt', 'rotation', 1, '반무릎 흉추 회전', 'Half-Kneeling Thoracic Rotation', {
+  X('rot-hkt', 'rotation', 1, '하프 니링 흉추 회전', 'Half-Kneeling Thoracic Rotation', {
     purpose: '한쪽 무릎을 꿇어 골반을 잡아 둔 상태에서 상체만 돌리는 흉추 회전 가동성 운동이에요.',
     baseball: '하체를 고정하고 상체를 회전하는 감각이 타격·투구의 몸통 회전과 관련돼요.',
     setup: '매트에 한쪽 무릎을 꿇고 앞발은 90도로 둬요. 두 팔을 가슴 앞에서 X자로 모아요.',
@@ -2133,6 +2134,26 @@ EX.push(
     mistakes: ['골반이 따라 돌아감', '허리를 젖힘', '어깨만 들썩임'],
     cautions: ['바닥에 닿는 무릎이 아프면 수건을 받쳐요.'],
     src: ['sakata19'], regions: ['허리·등', '무릎'], kw: ['몸통 회전', '상체 회전', '흉추', '하체 고정']
+  }),
+  X('rot-thread', 'rotation', 1, '스레드 더 니들', 'Thread the Needle (Thoracic Rotation)', {
+    purpose: '네발 자세에서 한 팔을 몸 아래로 꿰어 넣었다가 천장으로 여는 흉추 회전 가동성 운동이에요. 등 위쪽과 어깨 뒤쪽이 함께 움직여요.',
+    baseball: '투구·타격의 상체 회전과 공을 던지는 쪽 등·어깨 뒤쪽의 움직임과 관련돼요.',
+    setup: '매트에서 네발 기기 자세를 해요. 손은 어깨 아래, 무릎은 골반 아래에 둬요.',
+    steps: ['한 팔을 바닥을 따라 반대쪽 손과 무릎 사이로 미끄러지듯 넣어요.', '어깨와 옆머리가 바닥 쪽으로 가까워지면 2초 멈춰요.', '팔을 빼서 천장 쪽으로 열며 가슴을 돌려요. 시선은 손을 따라가요.', '골반은 움직이지 않게 하고, 반대쪽도 해요.'],
+    d: { sets: 2, reps: 6, hold: 0, sides: 'both', rest: 15, rs: 5 }, level: 1, space: '매트 1장', gear: ['요가매트'],
+    mistakes: ['엉덩이가 옆으로 빠지며 골반이 돎', '바닥을 짚은 팔에 체중을 몰아 싣기', '목만 비틀기'],
+    cautions: ['어깨나 팔꿈치가 불편하면 범위를 줄이고, 아프면 멈춰요. 끝 범위에서 억지로 누르지 않아요.'],
+    src: ['sakata19'], regions: ['허리·등', '어깨·팔꿈치'], kw: ['몸통 회전', '상체 회전', '흉추', '흉추 회전', '등 회전', '회전이 부족']
+  }),
+  X('rot-standpel', 'rotation', 4, '스탠딩 골반 회전', 'Standing Pelvic Rotation', {
+    purpose: '선 자세에서 어깨는 정면에 둔 채 골반만 좌우로 천천히 돌리며 골반 회전을 조절해요.',
+    baseball: '타격·투구 준비 자세에서 상체와 따로 골반을 돌리는 감각을 익히는 기초 연습이에요.',
+    setup: '어깨너비로 서서 무릎을 살짝 굽혀요(수비 준비 자세보다 조금 높게). 손은 허리에 올려요.',
+    steps: ['가슴과 어깨는 정면을 본 채 골반을 한쪽으로 천천히 돌려요.', '편한 끝에서 1초 멈춘 뒤 가운데로 돌아와요.', '반대쪽으로도 돌려요. 좌우를 번갈아 해요.', '무릎과 발끝 방향이 계속 같은지 확인해요.'],
+    d: { sets: 2, reps: 10, hold: 0, sides: 'none', rest: 15, rs: 2.5 }, level: 1, space: '좁은 공간', gear: [],
+    mistakes: ['어깨가 골반과 같이 돎', '무릎이 안쪽으로 모임', '허리를 젖히며 돌리기'],
+    cautions: ['허리나 고관절이 아프면 범위를 줄이거나 멈춰요.'],
+    src: ['hipir20', 'pitchbio09'], regions: ['고관절', '허리·등'], kw: ['골반 회전', '골반이 안 돌', '골반이 늦', '하체 회전', '허리 회전', '골반']
   }),
   X('rot-ltr', 'rotation', 4, '누워서 골반 회전 조절', 'Supine Lower Trunk Rotation', {
     purpose: '어깨를 바닥에 붙인 채 골반만 천천히 좌우로 돌리며 골반 회전을 조절하는 연습이에요.',
@@ -2154,7 +2175,7 @@ EX.push(
     cautions: ['어려우면 범위를 작게 해요. 고관절이 끼이거나 아프면 멈춰요.'],
     src: ['hipir20', 'pitchbio09'], regions: ['고관절', '무릎', '발목'], kw: ['골반 회전', '골반이 안 돌', '골반이 늦', '디딤발', '하체 회전', '중심']
   }),
-  X('rot-sep', 'rotation', 2, '상하체 분리 회전 (팔짱 자세)', 'Hip-Shoulder Separation Drill', {
+  X('rot-sep', 'rotation', 2, '힙 숄더 분리 드릴', 'Hip-Shoulder Separation Drill', {
     purpose: '어깨(상체)는 고정하고 골반만 돌린 뒤, 상체가 따라 도는 순서를 익히는 분리·협응 연습이에요.',
     baseball: '투구·타격에서 골반이 먼저 돌고 상체가 늦게 따라오는 회전 순서와 관련돼요.',
     setup: '어깨너비로 서서 무릎을 살짝 굽혀요. 두 팔은 가슴 앞에서 팔짱을 껴요.',
@@ -2176,6 +2197,7 @@ EX.push(
   })
 );
 const EXM = Object.fromEntries(EX.map(e => [e.id, e]));
+const inArea = (e, a) => e.area === a || (e.also || []).includes(a);
 EX.forEach(e => { if (BB_SRC[e.id]) e.src = [...BB_SRC[e.id], ...e.src]; e.bb = e.src.some(k => SRC[k] && SRC[k].bb); });
 
 /* ───────── 2.0 운동 처방·계획 로직 ───────── */
@@ -2196,17 +2218,21 @@ const AREA_KW = {
   speed: ['첫발', '스타트', '가속', '스피드', '느려', '느림', '빠르게', '주루', '도루', '발이 느'],
   agility: ['첫발', '방향 전환', '방향전환', '감속', '멈추', '서는', '반응', '순발력', '민첩', '좌우 이동', '사이드 스텝', '풋워크', '판단'],
   recovery: ['등이 굽', '구부정', '피로', '피곤', '회복', '호흡', '지쳐'],
-  rotation: ['몸통 회전', '상체 회전', '골반 회전', '하체 회전', '허리 회전', '상하체 분리', '상체와 하체', '하체와 상체', '분리', '꼬임', '상체가 먼저', '상체가 빨리', '어깨가 빨리', '어깨가 먼저', '몸이 빨리 열', '몸이 일찍 열', '골반이 안 돌', '골반이 늦', '골반이 먼저', '회전이 부족', '회전 타이밍', '흉추', '허리가 안 돌']
+  rotation: ['몸통', '회전', '틀어', '비틀', '몸통 회전', '상체 회전', '골반 회전', '하체 회전', '허리 회전', '상하체 분리', '상체와 하체', '하체와 상체', '분리', '꼬임', '상체가 먼저', '상체가 빨리', '어깨가 빨리', '어깨가 먼저', '몸이 빨리 열', '몸이 일찍 열', '골반이 안 돌', '골반이 늦', '골반이 먼저', '회전이 부족', '회전 타이밍', '흉추', '허리가 안 돌']
 };
+/* 띄어쓰기·흔한 오타와 관계없이 찾기: 문장과 키워드 모두 공백을 빼고 비교 */
+const FB_TYPO = [['회잔', '회전'], ['회젼', '회전'], ['훼전', '회전'], ['골빈', '골반'], ['발묵', '발목'], ['고관졀', '고관절'], ['균헝', '균형'], ['민첨', '민첩'], ['협응녁', '협응력'], ['스타투', '스타트'], ['첫빨', '첫발']];
+const normKo = t => { let x = String(t || '').toLowerCase().replace(/\s+/g, ''); FB_TYPO.forEach(([a, b]) => { x = x.split(a).join(b); }); return x; };
+const kwHitKo = (nt, k) => nt.includes(k.replace(/\s+/g, ''));
 function fbAnalyze(text) {
-  const t = String(text || '').toLowerCase().replace(/\s+/g, ' ');
-  const areas = AREAS.map(a => a.id).filter(a => AREA_KW[a].some(k => t.includes(k)));
-  const safety = SAFETY_KW.some(k => t.includes(k)) || t.includes('팔꿈치');
-  return { areas, safety, ex: fbExercises(areas, t) };
+  const t = normKo(text);
+  const areas = AREAS.map(a => a.id).filter(a => AREA_KW[a].some(k => kwHitKo(t, k)));
+  const safety = SAFETY_KW.some(k => kwHitKo(t, k)) || t.includes('팔꿈치');
+  return { areas, safety, ex: fbExercises(areas, text) };
 }
 function fbExercises(areas, text = '') {
-  const t = String(text).toLowerCase(), scored = [];
-  EX.forEach(e => { let s = 0; if (areas.includes(e.area)) s += 2; if (t) s += 3 * e.kw.filter(k => t.includes(k)).length; if (s) scored.push([s, e]); });
+  const t = normKo(text), scored = [];
+  EX.forEach(e => { let s = 0; if (areas.some(a => inArea(e, a))) s += 2; if (t) s += 3 * e.kw.filter(k => kwHitKo(t, k)).length; if (s) scored.push([s, e]); });
   scored.sort((a, b) => b[0] - a[0] || a[1].level - b[1].level);
   return scored.slice(0, 4).map(x => x[1].id);
 }
@@ -2242,7 +2268,7 @@ function buildDay({ kind = 'train', minutes = 20, sa = false, fbAreas = [], mobF
   const noHigh = light || kind === 'pt' || !sa, noMid = light;
   const total = () => items.reduce((a, it) => a + itemSecs(it), 0) + tr * Math.max(0, items.length - 1);
   const pick = area => {
-    const list = EX.filter(e => e.area === area && !used.has(e.id) && exAllowed(e, { exclRegions, noHigh, noMid }));
+    const list = EX.filter(e => inArea(e, area) && !used.has(e.id) && exAllowed(e, { exclRegions, noHigh, noMid }));
     if (!list.length) return null;
     const c = cursor[area] || 0; cursor[area] = c + 1;
     return list[c % list.length];
@@ -2283,11 +2309,11 @@ const fbAreasOf = f => (f.areas || []).filter(a => AREA[a]);
 const fbEligible2 = () => state.feedback.filter(f => f.status !== 'done' && !f.safety && fbAreasOf(f).length);
 const planSig = () => JSON.stringify([fbEligible2().map(f => [f.id, f.status, f.importance, f.areas]), state.schedule, S().restrictRegions, [...ownedNames()].sort(), state.exDose || {}]);
 function weekNo(mon) { return Math.floor(parseYmd(mon).getTime() / 6048e5); }
-function genWeek2(mon, confirmed = false) {
+function genWeek2(mon, confirmed = false, fromIdx = 0, skip = []) {
   const sch = state.schedule, fbs = fbEligible2(), w = {}, src = {};
   fbs.forEach(f => fbAreasOf(f).forEach(a => { w[a] = Math.max(w[a] || 0, fbWeight(f)); (src[a] = src[a] || []).push(f.id); }));
-  const active = sch.map((s, i) => s.kind !== 'rest' ? i : -1).filter(i => i >= 0);
-  const trainIdx = sch.map((s, i) => s.kind === 'train' && s.minutes >= 10 ? i : -1).filter(i => i >= 0);
+  const active = sch.map((s, i) => s.kind !== 'rest' && i >= fromIdx && !skip.includes(i) ? i : -1).filter(i => i >= 0);
+  const trainIdx = sch.map((s, i) => s.kind === 'train' && s.minutes >= 10 && i >= fromIdx && !skip.includes(i) ? i : -1).filter(i => i >= 0);
   // 스피드·민첩 날: 주 2일(피드백 집중 시 3일), 연속 배정 금지, PT·휴식일 제외
   const saWant = Math.min(3, 2 + ((w.speed || 0) >= 3 || (w.agility || 0) >= 3 ? 1 : 0));
   const saDays = [];
@@ -2409,17 +2435,18 @@ function vHome2() {
 /* 기본 운동 탭 */
 function exListHtml() {
   const q = (ui.exq || '').trim().toLowerCase(), fa = ui.exArea || '';
-  const list = EX.filter(e => (!fa || e.area === fa) && (!q || [e.ko, e.en, AREA[e.area].name, e.purpose].join(' ').toLowerCase().includes(q)));
+  const list = EX.filter(e => (!fa || inArea(e, fa)) && (!q || [e.ko, e.en, AREA[e.area].name, e.purpose].join(' ').toLowerCase().includes(q)));
   if (!list.length) return '<div class="empty"><b>검색 결과가 없어요</b>다른 이름으로 찾아보세요.</div>';
-  return AREAS.filter(a => list.some(e => e.area === a.id)).map(a => `<div class="sec-title">${esc(a.name)} <span class="tiny">${list.filter(e => e.area === a.id).length}개</span></div>${list.filter(e => e.area === a.id).map(e => { const vs = refVideos(e.id).length; return `<button class="card exc" data-act="ex-open" data-id="${e.id}" style="display:block;width:100%;text-align:left"><div class="spread"><b style="font-size:16px">${esc(e.ko)}</b><span class="pill">${LEVEL[e.level]}</span></div><div class="tiny" style="margin:2px 0 6px">${esc(e.en)}</div><div class="small muted">${esc(doseText(effDose(e), e))}${state.exDose[e.id] ? ' · 내 설정' : ''}</div><div style="margin-top:6px">${e.intensity === 'high' ? '<span class="pill" style="color:var(--warn)">충분히 쉬기</span>' : ''}${e.bb ? '<span class="pill lime">야구 연구</span>' : ''}${e.elbow ? '<span class="pill" style="color:var(--warn)">팔꿈치 주의</span>' : ''}${vs ? `<span class="pill lime">참고 영상 ${vs}</span>` : ''}</div></button>`; }).join('')}`).join('');
+  const grp = (e, a) => fa ? inArea(e, a) && a === fa : e.area === a;
+  return AREAS.filter(a => list.some(e => grp(e, a.id))).map(a => `<div class="sec-title">${esc(a.name)} <span class="tiny">${list.filter(e => grp(e, a.id)).length}개</span></div>${list.filter(e => grp(e, a.id)).map(e => { const vs = refVideos(e.id).length; return `<button class="card exc" data-act="ex-open" data-id="${e.id}" style="display:block;width:100%;text-align:left"><div class="spread"><b style="font-size:16px">${esc(e.ko)}</b><span class="pill">${LEVEL[e.level]}</span></div><div class="tiny" style="margin:2px 0 6px">${esc(e.en)}</div><div class="small muted">${esc(doseText(effDose(e), e))}${state.exDose[e.id] ? ' · 내 설정' : ''}</div><div style="margin-top:6px">${e.intensity === 'high' ? '<span class="pill" style="color:var(--warn)">충분히 쉬기</span>' : ''}${e.bb ? '<span class="pill lime">야구 연구</span>' : ''}${e.elbow ? '<span class="pill" style="color:var(--warn)">팔꿈치 주의</span>' : ''}${vs ? `<span class="pill lime">참고 영상 ${vs}</span>` : ''}</div></button>`; }).join('')}`).join('');
 }
 function vLibrary() {
   const seg = ui.libSeg || 'ex';
   let h = `<div class="chips mb" style="margin-top:10px">${chip('ex', `기본 운동 <span class="n">${EX.length}</span>`, seg === 'ex', 'data-act="lib-seg"')}${chip('videos', `참고 영상 <span class="n">${state.videos.length}</span>`, seg === 'videos', 'data-act="lib-seg"')}</div>`;
   if (seg === 'videos') return h + vVideos();
-  h += `<div class="page-title" style="margin-top:0">기본 운동</div><p class="small muted" style="margin:-6px 2px 12px">성장기 야구선수를 위한 가동성·유연성·균형·협응·스피드·민첩성·회복 운동이에요. 영상이 없어도 루틴을 만들 수 있어요.</p>`;
+  h += `<div class="page-title" style="margin-top:0">기본 운동</div><p class="tiny" style="margin:-8px 2px 10px">운동 ${EX.length}개 · 카테고리 ${AREAS.length}개 · 앱 버전 ${APP_VERSION}</p><p class="small muted" style="margin:-6px 2px 12px">성장기 야구선수를 위한 가동성·유연성·균형·협응·스피드·민첩성·회복 운동이에요. 영상이 없어도 루틴을 만들 수 있어요.</p>`;
   h += `<label class="search">${ic('search')}<input id="exq" type="search" placeholder="운동 이름(한글·영문) 검색" value="${esc(ui.exq || '')}" autocomplete="off"></label>`;
-  h += `<div class="chips scroll mb">${chip('', '전체', !ui.exArea, 'data-act="ex-area"')}${AREAS.map(a => chip(a.id, esc(a.short), ui.exArea === a.id, 'data-act="ex-area"')).join('')}</div>`;
+  h += `<div class="chips scroll mb">${chip('', '전체', !ui.exArea, 'data-act="ex-area"')}${AREAS.map(a => chip(a.id, `${esc(a.short)} <span class="n">${EX.filter(e => inArea(e, a.id)).length}</span>`, ui.exArea === a.id, 'data-act="ex-area"')).join('')}</div>`;
   h += `<div id="exlist">${exListHtml()}</div>`;
   return h;
 }
@@ -2427,7 +2454,7 @@ function exSheet(e) {
   const sh = openSheet(e.ko, '', { full: true });
   const draw = () => {
     const vs = refVideos(e.id);
-    $('.sheet-body', sh.el).innerHTML = `<div class="tiny" style="margin-top:-4px">${esc(e.en)}</div><div class="mt">${areaPill(e.area)}<span class="pill">${LEVEL[e.level]}</span>${e.intensity === 'high' ? '<span class="pill" style="color:var(--warn)">고강도 · 충분히 쉬기</span>' : ''}</div>
+    $('.sheet-body', sh.el).innerHTML = `<div class="tiny" style="margin-top:-4px">${esc(e.en)}</div><div class="mt">${areaPill(e.area)}${(e.also || []).map(areaPill).join('')}<span class="pill">${LEVEL[e.level]}</span>${e.intensity === 'high' ? '<span class="pill" style="color:var(--warn)">고강도 · 충분히 쉬기</span>' : ''}</div>
     <div class="grid2 mt">${extA(ytSearch(e), `${ic('search', 'sm')} 유튜브 검색`)}${extA(imgSearch(e), `${ic('search', 'sm')} 자세 사진 검색`)}<button class="btn sm" data-act="ex-copy">${ic('copy', 'sm')} 이름 복사</button>${vs.length ? `<button class="btn sm primary" data-act="ex-play" data-id="${esc(vs[0].id)}">${ic('play', 'sm')} 참고 영상</button>` : `<button class="btn sm" data-act="ex-link">${ic('plus', 'sm')} 참고 영상 연결</button>`}</div>
     ${e.elbow ? '<div class="note warn">팔꿈치 부상 이력이 있어요. 의료진이 허용한 범위에서만 하고, 아프면 바로 멈춰요.</div>' : ''}
     <div class="card mt"><h3>권장 횟수·세트 <button class="more" data-act="ex-dose">${ic('edit', 'sm')} 바꾸기</button></h3><p style="margin:0;font-size:17px;font-weight:700;color:var(--lime)">${esc(doseText(effDose(e), e))}</p>${state.exDose[e.id] ? `<p class="tiny" style="margin:4px 0 0">내 설정이에요. 기본 권장: ${esc(doseText(e.d, e))}</p>` : ''}<p class="tiny" style="margin:6px 0 0">세트 사이 휴식 ${effDose(e).rest || 0}초 · 필요 공간: ${esc(e.space)} · 준비물: ${esc(e.gear.join(', ') || '없음')}</p></div>
@@ -2597,7 +2624,9 @@ function feedbackForm2(existing, onSaved) {
   const isNew = !existing;
   const f = existing ? clone(existing) : { id: uid(), date: todayStr(), by: '코치님', byOther: '', text: '', cats: [], areas: [], importance: 'normal', status: 'need', safety: false, createdAt: new Date().toISOString() };
   f.areas = fbAreasOf(f);
-  const st = { touched: !isNew, safetyTouched: !isNew, rec: fbAnalyze(f.text) };
+  const keep = f.areas.slice();
+  const st = { touched: false, safetyTouched: !isNew, rec: fbAnalyze(f.text) };
+  f.areas = [...new Set([...keep, ...st.rec.areas])]; // 수정 화면을 열 때도 추천 영역을 바로 표시
   const sh = openSheet(isNew ? '피드백 등록' : '피드백 수정', '', { full: true, foot: `<button class="btn primary block big" data-act="ff-save">${isNew ? '등록' : '수정 저장'}</button>` });
   const root = sh.el, body = $('.sheet-body', root);
   const areaChips = () => AREAS.map(a => chip(a.id, esc(a.name), f.areas.includes(a.id), 'data-act="ff-area"', st.rec.areas.includes(a.id) ? 'rec' : '')).join('');
@@ -2614,7 +2643,7 @@ function feedbackForm2(existing, onSaved) {
     <p class="tiny">분류는 입력한 문장의 키워드로만 해요. 문장을 이해하는 AI가 아니에요.</p>`;
   const refresh = () => {
     st.rec = fbAnalyze(f.text);
-    if (!st.touched) f.areas = st.rec.areas.slice();
+    if (!st.touched) f.areas = [...new Set([...keep, ...st.rec.areas])];
     if (!st.safetyTouched) { f.safety = st.rec.safety; const s = $('input[name="ff-safety"]', root); if (s) s.checked = f.safety; }
     $('#ff-areas', root).innerHTML = areaChips(); $('#ff-recnote', root).textContent = recNote(); $('#ff-recex', root).innerHTML = recEx();
   };
@@ -2659,10 +2688,51 @@ function vSettings2() {
   h += `<div class="note">데이터와 피드백은 이 기기의 브라우저에만 저장돼요. <b>브라우저 데이터(쿠키·사이트 데이터)를 삭제하면 기록이 사라질 수 있어요.</b> 한 달에 한 번 백업 파일을 저장해 두세요.${state.lastBackup ? `<br>마지막 백업: ${esc(state.lastBackup.slice(0, 10))}` : ''}</div>`;
   h += `<div class="sec-title">앱 설치</div><div class="card">${installUI()}</div>`;
   h += `<div class="sec-title">안전 원칙</div><div class="card small muted" style="line-height:1.7">· 성장기 선수에 맞게 낮은~보통 강도로 구성하고, 빠른 운동은 충분히 쉬며 해요.<br>· 통증을 참으면서 하지 않아요. 아프면 바로 멈춰요.<br>· 관절을 억지로 돌리거나 범위를 강제로 늘리지 않아요.<br>· 야구부 훈련·PT가 있는 날은 운동량을 줄여요.<br>· 통증·부상 관련 피드백은 운동을 자동 배정하지 않아요.<br>· 팔꿈치 관련 운동은 의료진이 허용한 범위에서만 해요.<br>· 이 앱은 진단이나 치료를 하지 않고, 운동 효과를 보장하지 않아요.</div>`;
-  h += `<p class="tiny center mt">TAEHO MOBILITY LAB 2.0 · 데이터 버전 ${SCHEMA}</p>`;
+  h += `<div class="sec-title">앱 버전</div><div class="card"><p class="small" style="margin:0 0 4px">앱 버전 <b>${APP_VERSION}</b> · 기본 운동 ${EX.length}개 · 카테고리 ${AREAS.length}개</p><p class="tiny" style="margin:0 0 10px">데이터 버전 ${SCHEMA} · 운동 목록 버전 ${state.catalogVersion || 0}${state.catalogNote ? ` · 마지막 병합 ${esc(state.catalogNote.at.slice(0, 10))}` : ''}</p><button class="btn sm block" data-act="check-update">${ic('restart', 'sm')} 앱 업데이트 확인</button><p class="tiny" style="margin:8px 0 0">GitHub에 새 파일을 올린 뒤에도 예전 화면이 보이면 눌러 주세요. 저장된 영상·기록·피드백은 지워지지 않아요.</p></div>`;
   return h;
 }
 
+/* ───────── 새 기본 운동·카테고리 자동 병합 (기존 데이터 유지) ─────────
+   기본 운동 목록은 앱 코드에 들어 있어 저장 데이터가 덮어쓰지 않아요.
+   새 버전이 처음 열릴 때: ① 기존 피드백을 다시 분석해 새 영역을 추가(사용자가 고른 영역은 지우지 않음)
+   ② 직접 고치지 않은 계획 중 오늘 이후 날짜만 새 운동으로 다시 구성 ③ 지난 날짜·기록·직접 고친 날은 그대로 */
+const APP_VERSION = '2.3';
+const CATALOG_VERSION = 4; // 2.3: 띄어쓰기·오타 무시 재분석
+function mergeCatalog() {
+  if ((state.catalogVersion || 0) >= CATALOG_VERSION) return null;
+  const rep = { fb: 0, days: 0 };
+  state.feedback.forEach(f => {
+    const add = fbAnalyze(f.text).areas.filter(a => !f.areas.includes(a));
+    if (add.length) { f.areas = [...f.areas, ...add]; f.reanalyzedAt = new Date().toISOString(); rep.fb++; }
+  });
+  const td = todayStr(), thisMon = ymd(weekStart(new Date())), nextMon = ymd(addDays(weekStart(new Date()), 7));
+  [thisMon, nextMon].forEach(mon => {
+    const old = state.plans2[mon]; if (!old) return;
+    const fromIdx = mon === thisMon ? dowIdx(new Date()) : 0;
+    const skip = old.days.map((d, i) => d.edited || logsOn(ymd(addDays(parseYmd(mon), i))).length ? i : -1).filter(i => i >= 0);
+    const fresh = genWeek2(mon, old.confirmed, fromIdx, skip);
+    old.days.forEach((d, i) => {
+      const ds = ymd(addDays(parseYmd(mon), i));
+      if (ds < td || d.edited || logsOn(ds).length) return;
+      old.days[i] = fresh.days[i]; rep.days++;
+    });
+    old.sig = planSig();
+  });
+  state.catalogVersion = CATALOG_VERSION;
+  state.catalogNote = { at: new Date().toISOString(), ...rep };
+  save();
+  return rep;
+}
+/* 앱 업데이트 확인 (저장 데이터는 건드리지 않고 앱 파일만 새로 받기) */
+async function checkUpdate() {
+  try {
+    const reg = navigator.serviceWorker && await navigator.serviceWorker.getRegistration();
+    if (reg) await reg.update();
+    if (window.caches) { const keys = await caches.keys(); await Promise.all(keys.map(k => caches.delete(k))); }
+  } catch (e) { }
+  toast('최신 앱 파일을 불러와요…');
+  setTimeout(() => location.reload(), 600);
+}
 /* ───────── 소리·음성·화면 유지 ───────── */
 let actx = null;
 function audioUnlock() { try { if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)(); if (actx.state === 'suspended') actx.resume(); } catch (e) { } }
@@ -2938,7 +3008,7 @@ Object.assign(A, {
   'link-ex': b => { const v = vById(b.dataset.id); if (v) linkExSheet(v); },
   day2: b => daySheet2(b.dataset.mon, +b.dataset.i),
   'w2-confirm': b => { const p = state.plans2[b.dataset.mon]; if (!p) return; p.confirmed = true; save(); render(); toast('계획을 확정했어요. 이제 자동으로 바뀌지 않아요.'); },
-  'w2-regen': async b => { const mon = b.dataset.mon, p = state.plans2[mon]; if (p && !await ask('이 주 계획을 지금 피드백·일정 기준으로 다시 만들까요?\n직접 고친 내용은 사라지고, 이미 한 운동 기록은 그대로 남아요.', { ok: '재생성' })) return; state.plans2[mon] = genWeek2(mon, p ? p.confirmed : mon <= ymd(weekStart(new Date()))); save(); render(); toast('계획을 다시 만들었어요.'); },
+  'w2-regen': async b => { const mon = b.dataset.mon, p = state.plans2[mon]; if (p && !await ask('이 주 계획을 지금 피드백·일정 기준으로 다시 만들까요?\n직접 고친 내용은 사라지고, 지난 날짜와 운동 기록은 그대로 남아요.', { ok: '재생성' })) return; const thisMon2 = ymd(weekStart(new Date())), fromIdx = mon === thisMon2 ? dowIdx(new Date()) : 0, fresh = genWeek2(mon, p ? p.confirmed : mon <= thisMon2, fromIdx); if (p && fromIdx) fresh.days = fresh.days.map((d, i) => i < fromIdx ? p.days[i] : d); state.plans2[mon] = fresh; save(); render(); toast(fromIdx ? '오늘부터 남은 날의 계획을 다시 만들었어요. 지난 날은 그대로예요.' : '계획을 다시 만들었어요.'); },
   'open-sched': () => scheduleSheet(),
   'open-restrict': () => regionSheet(),
   'open-fb': () => go('feedback'),
@@ -2948,7 +3018,8 @@ Object.assign(A, {
   'fb2-status': b => { const f = fbById(b.dataset.id); f.status = b.dataset.v; f.updatedAt = new Date().toISOString(); f.doneAt = f.status === 'done' ? new Date().toISOString() : null; ensurePlans2(); save(); render(); toast(f.status === 'done' ? '개선 완료! 기록에는 남아 있어요.' : `${FB_ST[f.status]}(으)로 바꿨어요.`); },
   'fb2-edit': b => feedbackForm2(fbById(b.dataset.id)),
   'fb2-del': async b => { if (!await ask('이 피드백을 삭제할까요?\n개선 기록을 남기려면 삭제 대신 "개선 완료"를 눌러 주세요.', { ok: '삭제', danger: true })) return; state.feedback = state.feedback.filter(x => x.id !== b.dataset.id); ensurePlans2(); save(); render(); toast('삭제했어요.'); },
-  'old-routines': () => go('routines')
+  'old-routines': () => go('routines'),
+  'check-update': () => checkUpdate()
 });
 /* ───────── 이벤트 ───────── */
 document.addEventListener('click', e => {
@@ -2998,15 +3069,19 @@ function sharedUrl() {
 
 /* ───────── 시작 ───────── */
 load();
+try { ensurePlans2(); const mg = mergeCatalog(); if (mg) { const parts = [mg.fb ? `피드백 ${mg.fb}개 재분석` : '', mg.days ? `계획 ${mg.days}일 갱신` : ''].filter(Boolean); setTimeout(() => toast(`앱이 업데이트됐어요${parts.length ? ` (${parts.join(', ')})` : ''}`), 800); } } catch (e) { console.error(e); }
 const h0 = location.hash.slice(1); if (TABS.some(t => t[0] === h0) || HIDDEN_TABS.includes(h0)) ui.tab = h0; else if (h0 === 'videos') { ui.tab = 'library'; ui.libSeg = 'videos'; }
 render();
 const shared = sharedUrl();
 if (shared) { ui.tab = 'library'; ui.libSeg = 'videos'; render(); videoForm(null, shared); }
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => { });
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => { }));
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => { }));
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (reloading || runner.active) return; reloading = true; location.reload(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') navigator.serviceWorker.getRegistration().then(r => r && r.update()).catch(() => { }); });
 }
-window.__TML = { get state() { return state; }, EX, EXM, genWeek2, buildDay, todayPlan, fbAnalyze, ensurePlans2, dayPlan2, parseYT, parseVideo, openHref, recommend, fbRecommend, genWeek, ensurePlans, generate, routineSecs, buildSteps, validateBackup, migrate, runner };
+window.__TML = { get state() { return state; }, mergeCatalog, APP_VERSION, inArea, EX, EXM, genWeek2, buildDay, todayPlan, fbAnalyze, ensurePlans2, dayPlan2, parseYT, parseVideo, openHref, recommend, fbRecommend, genWeek, ensurePlans, generate, routineSecs, buildSteps, validateBackup, migrate, runner };
 })();
 
 </script>
