@@ -341,7 +341,7 @@ a.btn{text-decoration:none;white-space:nowrap}
 
 /* ───────── 상수 ───────── */
 const APP_ID = 'taeho-mobility-lab';
-const SCHEMA = 5;
+const SCHEMA = 6;
 const DEFAULT_HOLD = 30; // 유지 시간·횟수 정보가 없는 영상의 기본 유지 시간(초)
 const MAX_AUTO_SETS = 3; // 목표 시간에 가깝게 할 때 늘릴 수 있는 최대 세트
 const KEY = 'taeho-mobility-lab:data';
@@ -456,6 +456,7 @@ function defaults() {
   return {
     app: APP_ID, schemaVersion: SCHEMA, createdAt: new Date().toISOString(),
     settings: { appName: 'TAEHO MOBILITY LAB', userName: '권태호', defaultMinutes: 20, restSec: 10, switchSec: 5, transitionSec: 10, voice: true, beep: true, wakeLock: true, restricted: [], restrictRegions: [] },
+    exDose: {},
     schedule: [['train', 20], ['train', 20], ['train', 20], ['train', 20], ['train', 20], ['train', 20], ['rest', 20]].map(([kind, minutes]) => ({ kind, minutes })), plans2: {},
     categories: [
       C('foot', '발·발목', ['발목 굽힘 가동성', '발바닥', '발 아치', '발가락 가동성', '아킬레스건']),
@@ -550,6 +551,8 @@ function migrate(d) {
   if (!o.plans2 || typeof o.plans2 !== 'object' || Array.isArray(o.plans2)) o.plans2 = {};
   Object.keys(o.plans2).forEach(k => { const w = o.plans2[k]; if (!w || !Array.isArray(w.days) || w.days.length !== 7) delete o.plans2[k]; });
   o.feedback.forEach(f => { if (!Array.isArray(f.areas)) { const a = new Set(f.cats.map(c => CAT_TO_AREA[c]).filter(Boolean)); AREAS.forEach(x => { if (AREA_KW[x.id].some(k => f.text.includes(k))) a.add(x.id); }); f.areas = [...a]; } else f.areas = f.areas.filter(x => AREA[x]); });
+  if (!o.exDose || typeof o.exDose !== 'object' || Array.isArray(o.exDose)) o.exDose = {};
+  o.feedback.forEach(f => { if (!f.areas.includes('rotation') && AREA_KW.rotation.some(k => f.text.includes(k))) f.areas.push('rotation'); });
   o.app = APP_ID; o.schemaVersion = SCHEMA;
   return o;
 }
@@ -1790,7 +1793,8 @@ const AREAS = [
   { id: 'coord', name: '협응력', short: '협응' },
   { id: 'speed', name: '스피드·가속력', short: '스피드' },
   { id: 'agility', name: '민첩성·반응속도', short: '민첩성' },
-  { id: 'recovery', name: '흉추·전신 회복', short: '회복' }
+  { id: 'recovery', name: '흉추·전신 회복', short: '회복' },
+  { id: 'rotation', name: '몸통 회전·회전 협응력', short: '회전' }
 ];
 const AREA = Object.fromEntries(AREAS.map(a => [a.id, a]));
 const REGIONS = ['발목', '무릎', '고관절', '허벅지', '허리·등', '어깨·팔꿈치'];
@@ -1811,6 +1815,10 @@ Object.assign(SRC, {
   saito: { bb: true, t: 'Saito M 외. Relationship Between Tightness of the Hip Joint and Elbow Pain in Adolescent Baseball Players.', url: 'https://pmc.ncbi.nlm.nih.gov/articles/PMC4555537/', note: '6~14세(평균 12세) 야구 선수 122명 단면 연구. 고관절 굴곡과 90도 굴곡 내회전 제한이 팔꿈치 통증과 관련됨 (원인·효과를 증명한 연구는 아님).' },
   hipir20: { bb: true, t: 'Restriction in the hip internal rotation of the stride leg is associated with elbow and shoulder pain in elite young baseball players. J Shoulder Elbow Surg, 2020, 29(1), 139–145.', url: 'https://pubmed.ncbi.nlm.nih.gov/31521523/', note: '9~12세 야구 선수 대상. 디딤발 쪽 고관절 내회전 감소가 팔꿈치·어깨 통증과 관련됨 (관련성 연구).' },
   shitara17: { bb: true, t: 'Shitara H 외 (2017). Shoulder Stretching Intervention Reduces the Incidence of Shoulder and Elbow Injuries in High School Baseball Players: a Time-to-Event Analysis. Scientific Reports, 7, 45304.', url: 'https://doi.org/10.1038/srep45304', note: '고등학교 투수 대상. 매일 어깨 뒤쪽 셀프 스트레칭을 한 그룹에서 어깨·팔꿈치 부상이 적었음 (유소년 대상 아님).' }
+});
+Object.assign(SRC, {
+  aguinaldo07: { bb: true, t: 'Aguinaldo AL, Buttermore J, Chambers H (2007). Effects of upper trunk rotation on shoulder joint torque among baseball pitchers of various levels. J Appl Biomech, 23(1), 42–51.', url: 'https://doi.org/10.1123/jab.23.1.42', note: '유소년~프로 투수 38명 동작 분석 연구. 상체(몸통) 회전 시점이 어깨 부하와 관련됨. 운동 효과를 시험한 연구는 아니에요.' },
+  pitchbio09: { bb: true, t: 'Baseball pitching biomechanics in relation to injury risk and performance. Sports Health, 2009, 1(4), 314–320.', url: 'https://pubmed.ncbi.nlm.nih.gov/23015888/', note: '투구 동작 연구 종설. 골반 회전·상체 회전 시점이 팔에 걸리는 부하와 공 속도와 관련됨. 운동 효과를 시험한 연구는 아니에요.' }
 });
 /* 운동별 야구 근거 (같은 부위를 다룬 야구 선수 연구를 앞에 표시) */
 const BB_SRC = {
@@ -2104,6 +2112,69 @@ const EX = [
     src: [], regions: [], kw: ['피로', '피곤', '회복', '호흡', '지쳐', '긴장']
   })
 ];
+/* 몸통 회전·회전 협응력 */
+EX.push(
+  X('rot-quadt', 'rotation', 1, '네발 기기 흉추 회전', 'Quadruped Thoracic Rotation', {
+    purpose: '골반을 고정한 채 등(흉추)만 회전시키는 범위를 늘리는 연습이에요. 흉추 회전 가동성 운동이에요.',
+    baseball: '투구·타격에서 골반이 멈춘 뒤 상체가 따라 도는 회전에 등 부위 회전이 쓰여요.',
+    setup: '매트에 네발 기기 자세를 해요. 엉덩이를 발뒤꿈치 쪽으로 조금 보내면 허리가 덜 돌아가요.',
+    steps: ['한 손을 뒤통수에 대요.', '팔꿈치를 바닥 쪽 반대 팔 아래로 천천히 내려요.', '이어서 팔꿈치를 천장 쪽으로 열며 등을 회전해요. 시선은 팔꿈치를 따라가요.', '골반과 엉덩이는 움직이지 않게 해요. 반대쪽도 해요.'],
+    d: { sets: 2, reps: 8, hold: 0, sides: 'both', rest: 15, rs: 3 }, level: 1, space: '매트 1장', gear: ['요가매트'],
+    mistakes: ['골반·허리까지 같이 돌아감', '목만 돌리기', '빠르게 휘두르기'],
+    cautions: ['허리나 어깨가 아프면 범위를 줄여요. 끝 범위에서 억지로 누르지 않아요.'],
+    src: ['sakata19'], regions: ['허리·등'], kw: ['몸통 회전', '상체 회전', '흉추', '등 회전', '회전이 부족']
+  }),
+  X('rot-hkt', 'rotation', 1, '반무릎 흉추 회전', 'Half-Kneeling Thoracic Rotation', {
+    purpose: '한쪽 무릎을 꿇어 골반을 잡아 둔 상태에서 상체만 돌리는 흉추 회전 가동성 운동이에요.',
+    baseball: '하체를 고정하고 상체를 회전하는 감각이 타격·투구의 몸통 회전과 관련돼요.',
+    setup: '매트에 한쪽 무릎을 꿇고 앞발은 90도로 둬요. 두 팔을 가슴 앞에서 X자로 모아요.',
+    steps: ['골반과 무릎은 정면을 본 채 유지해요.', '앞다리 쪽으로 상체를 천천히 돌려 2초 멈춰요.', '가운데로 돌아와 반대쪽도 돌려요.', '앞뒤 다리를 바꿔서 같은 방법으로 해요.'],
+    d: { sets: 2, reps: 8, hold: 0, sides: 'both', rest: 15, rs: 3 }, level: 1, space: '매트 1장', gear: ['요가매트'],
+    mistakes: ['골반이 따라 돌아감', '허리를 젖힘', '어깨만 들썩임'],
+    cautions: ['바닥에 닿는 무릎이 아프면 수건을 받쳐요.'],
+    src: ['sakata19'], regions: ['허리·등', '무릎'], kw: ['몸통 회전', '상체 회전', '흉추', '하체 고정']
+  }),
+  X('rot-ltr', 'rotation', 4, '누워서 골반 회전 조절', 'Supine Lower Trunk Rotation', {
+    purpose: '어깨를 바닥에 붙인 채 골반만 천천히 좌우로 돌리며 골반 회전을 조절하는 연습이에요.',
+    baseball: '상체와 따로 골반을 움직이는 감각을 익히는 기초 연습이에요.',
+    setup: '매트에 누워 무릎을 세우고 두 발을 모아요. 두 팔은 옆으로 벌려 바닥에 둬요.',
+    steps: ['두 무릎을 붙인 채 한쪽으로 천천히 넘겨요. 어깨는 바닥에서 떨어지지 않게 해요.', '편한 범위에서 멈춘 뒤 배에 힘을 주며 가운데로 돌아와요.', '반대쪽으로도 넘겨요. 좌우를 번갈아 해요.'],
+    d: { sets: 2, reps: 10, hold: 0, sides: 'none', rest: 15, rs: 4 }, level: 1, space: '매트 1장', gear: ['요가매트'],
+    mistakes: ['어깨가 바닥에서 들림', '다리를 툭 떨어뜨리듯 넘기기'],
+    cautions: ['허리가 아프면 범위를 줄여요.'],
+    src: ['pitchbio09'], regions: ['허리·등'], kw: ['골반 회전', '골반', '허리 회전', '하체 회전']
+  }),
+  X('rot-airplane', 'rotation', 4, '벽 잡고 힙 에어플레인', 'Supported Hip Airplane', {
+    purpose: '한 발로 선 채 골반을 열고 닫으며 디딤 다리 위에서 골반 회전을 조절하는 연습이에요.',
+    baseball: '투구 때 디딤발 위에서 골반이 도는 동작, 수비 후 한 발로 버티며 몸을 돌리는 동작과 관련돼요.',
+    setup: '벽이나 의자를 한 손으로 잡고 한 발로 서요. 상체를 앞으로 조금 숙이고 들린 다리는 뒤로 뻗어요.',
+    steps: ['디딤 무릎을 살짝 굽히고 무릎이 발끝 방향을 보게 해요.', '골반을 바깥쪽으로 천천히 열어요(배꼽이 옆을 봐요).', '다시 바닥 쪽으로 골반을 닫아요.', '디딤 무릎이 흔들리지 않게 천천히 반복하고, 다리를 바꿔요.'],
+    d: { sets: 2, reps: 5, hold: 0, sides: 'both', rest: 20, rs: 5 }, level: 3, space: '벽 앞 1m', gear: ['벽'],
+    mistakes: ['디딤 무릎이 안쪽으로 무너짐', '상체만 비틀고 골반은 그대로', '빠르게 휙 돌리기'],
+    cautions: ['어려우면 범위를 작게 해요. 고관절이 끼이거나 아프면 멈춰요.'],
+    src: ['hipir20', 'pitchbio09'], regions: ['고관절', '무릎', '발목'], kw: ['골반 회전', '골반이 안 돌', '골반이 늦', '디딤발', '하체 회전', '중심']
+  }),
+  X('rot-sep', 'rotation', 2, '상하체 분리 회전 (팔짱 자세)', 'Hip-Shoulder Separation Drill', {
+    purpose: '어깨(상체)는 고정하고 골반만 돌린 뒤, 상체가 따라 도는 순서를 익히는 분리·협응 연습이에요.',
+    baseball: '투구·타격에서 골반이 먼저 돌고 상체가 늦게 따라오는 회전 순서와 관련돼요.',
+    setup: '어깨너비로 서서 무릎을 살짝 굽혀요. 두 팔은 가슴 앞에서 팔짱을 껴요.',
+    steps: ['가슴과 어깨는 정면을 본 채 골반만 한쪽으로 돌려요.', '1초 멈춘 뒤 골반을 그대로 두고 상체를 같은 방향으로 따라 돌려요.', '천천히 정면으로 돌아와요. 반대 방향도 해요.', '익숙해지면 골반 → 상체 순서를 조금 더 빠르게 해요.'],
+    d: { sets: 2, reps: 8, hold: 0, sides: 'both', rest: 15, rs: 3 }, level: 2, space: '좁은 공간', gear: [],
+    mistakes: ['골반과 어깨가 한 덩어리로 같이 돎', '무릎이 안쪽으로 모임', '허리를 젖히며 돌리기'],
+    cautions: ['허리가 아프면 멈춰요. 빠르게 할 때도 끝에서 반동을 주지 않아요.'],
+    src: ['aguinaldo07', 'pitchbio09'], regions: ['허리·등', '고관절'], kw: ['상하체 분리', '분리', '상체가 먼저', '상체가 빨리', '어깨가 빨리', '어깨가 먼저', '몸이 빨리 열', '몸이 일찍 열', '꼬임', '회전 타이밍']
+  }),
+  X('rot-stride', 'rotation', 2, '스트라이드 후 골반 먼저 돌리기', 'Stride-and-Hip-Lead Shadow Drill', {
+    purpose: '공 없이 투구 스트라이드를 한 뒤 골반을 먼저 돌리고 상체는 잠깐 닫아 두는 순서를 연습해요.',
+    baseball: '투구에서 디딤발이 땅에 닿은 뒤 골반이 먼저, 상체가 나중에 도는 회전 순서를 익히는 데 써요.',
+    setup: '투구 방향을 보고 옆으로 서요. 공은 쓰지 않고, 팔은 힘을 빼고 가슴 앞에 모아요.',
+    steps: ['디딤발을 투구 방향으로 편한 보폭만큼 내딛어요.', '발이 닿으면 골반을 먼저 투구 방향으로 돌려요. 가슴은 1초 정도 옆을 보게 둬요.', '이어서 상체를 천천히 따라 돌려 마무리 자세를 만들어요.', '돌아와서 반복해요. 던지는 팔은 휘두르지 않아요.'],
+    d: { sets: 2, reps: 6, hold: 0, sides: 'none', rest: 20, rs: 6 }, level: 2, space: '2~3m', gear: [], elbow: true,
+    mistakes: ['상체가 골반보다 먼저 열림', '디딤 무릎이 안쪽으로 무너짐', '팔을 세게 휘두름'],
+    cautions: ['공을 던지는 연습이 아니에요. 팔꿈치 부상 이력이 있으니 팔은 휘두르지 말고, 팔꿈치가 불편하면 멈춰요.'],
+    src: ['aguinaldo07', 'pitchbio09'], regions: ['고관절', '무릎'], kw: ['상하체 분리', '골반 회전', '골반이 먼저', '상체가 먼저', '상체가 빨리', '어깨가 빨리', '몸이 빨리 열', '투구 회전', '회전 타이밍', '골반이 안 돌']
+  })
+);
 const EXM = Object.fromEntries(EX.map(e => [e.id, e]));
 EX.forEach(e => { if (BB_SRC[e.id]) e.src = [...BB_SRC[e.id], ...e.src]; e.bb = e.src.some(k => SRC[k] && SRC[k].bb); });
 
@@ -2124,7 +2195,8 @@ const AREA_KW = {
   coord: ['따로', '협응', '리듬', '타이밍', '박자', '엇박', '안 따라', '스텝이 꼬', '꼬여', '어색'],
   speed: ['첫발', '스타트', '가속', '스피드', '느려', '느림', '빠르게', '주루', '도루', '발이 느'],
   agility: ['첫발', '방향 전환', '방향전환', '감속', '멈추', '서는', '반응', '순발력', '민첩', '좌우 이동', '사이드 스텝', '풋워크', '판단'],
-  recovery: ['몸통 회전', '상체 회전', '흉추', '등이 굽', '구부정', '피로', '피곤', '회복', '호흡', '지쳐', '회전이 부족']
+  recovery: ['등이 굽', '구부정', '피로', '피곤', '회복', '호흡', '지쳐'],
+  rotation: ['몸통 회전', '상체 회전', '골반 회전', '하체 회전', '허리 회전', '상하체 분리', '상체와 하체', '하체와 상체', '분리', '꼬임', '상체가 먼저', '상체가 빨리', '어깨가 빨리', '어깨가 먼저', '몸이 빨리 열', '몸이 일찍 열', '골반이 안 돌', '골반이 늦', '골반이 먼저', '회전이 부족', '회전 타이밍', '흉추', '허리가 안 돌']
 };
 function fbAnalyze(text) {
   const t = String(text || '').toLowerCase().replace(/\s+/g, ' ');
@@ -2134,7 +2206,7 @@ function fbAnalyze(text) {
 }
 function fbExercises(areas, text = '') {
   const t = String(text).toLowerCase(), scored = [];
-  EX.forEach(e => { let s = 0; if (areas.includes(e.area)) s += 2; if (t && e.kw.some(k => t.includes(k))) s += 3; if (s) scored.push([s, e]); });
+  EX.forEach(e => { let s = 0; if (areas.includes(e.area)) s += 2; if (t) s += 3 * e.kw.filter(k => t.includes(k)).length; if (s) scored.push([s, e]); });
   scored.sort((a, b) => b[0] - a[0] || a[1].level - b[1].level);
   return scored.slice(0, 4).map(x => x[1].id);
 }
@@ -2154,7 +2226,8 @@ function exAllowed(e, { exclRegions = [], noHigh = false, noMid = false } = {}) 
   if (noMid && e.intensity === 'mid') return false;
   return true;
 }
-function exItem(e) { const d = e.d; return { uid: uid(), exId: e.id, hold: d.hold, reps: d.reps, sets: d.sets, rest: d.rest, sides: d.sides, rs: d.rs || REP_SEC }; }
+const effDose = e => ({ ...e.d, ...((state.exDose || {})[e.id] || {}) });
+function exItem(e) { const d = effDose(e); return { uid: uid(), exId: e.id, hold: d.hold, reps: d.reps, sets: d.sets, rest: d.rest, sides: d.sides, rs: d.rs || REP_SEC }; }
 const refVideos = id => state.videos.filter(v => (v.exIds || []).includes(id));
 function itemInfo(it) {
   if (it.exId) { const e = EXM[it.exId]; if (!e) return null; const vs = refVideos(e.id); return { name: e.ko, en: e.en, ex: e, video: vs[0] || null, caution: e.cautions[0] || '', elbow: !!e.elbow, area: e.area, steps: e.steps }; }
@@ -2164,7 +2237,7 @@ function itemInfo(it) {
 const itemName = it => itemInfo(it)?.name || '삭제된 운동';
 
 /* 하루 운동 구성 — 준비(가동성) → 협응 → 스피드·민첩 → 균형 → 정적 스트레칭 → 회복 순서 */
-function buildDay({ kind = 'train', minutes = 20, sa = false, fbAreas = [], mobFirst = 'ankle', cursor = {}, exclRegions = [], light = false }) {
+function buildDay({ kind = 'train', minutes = 20, sa = false, fbAreas = [], mobFirst = 'ankle', cursor = {}, exclRegions = [], light = false, rot = false }) {
   const target = minutes * 60, items = [], used = new Set(), cnt = {}, tr = S().transitionSec;
   const noHigh = light || kind === 'pt' || !sa, noMid = light;
   const total = () => items.reduce((a, it) => a + itemSecs(it), 0) + tr * Math.max(0, items.length - 1);
@@ -2185,8 +2258,8 @@ function buildDay({ kind = 'train', minutes = 20, sa = false, fbAreas = [], mobF
   const mobB = mobFirst === 'ankle' ? 'hip' : 'ankle';
   let order;
   if (light || minutes <= 5) order = [...fbAreas.filter(a => !SA.includes(a) && a !== 'coord'), mobFirst, 'recovery', 'flex', mobB];
-  else if (kind === 'pt') order = [...fbAreas.filter(a => !SA.includes(a)), mobFirst, mobB, 'flex', 'recovery', 'balance', mobFirst];
-  else order = [...fbAreas, mobFirst, mobB, sa ? (fbAreas.find(a => SA.includes(a)) || cursor.__sa || 'speed') : null, 'coord', 'balance', 'flex', 'recovery', mobFirst, 'balance', 'flex', 'coord'];
+  else if (kind === 'pt') order = [...fbAreas.filter(a => !SA.includes(a)), mobFirst, mobB, rot ? 'rotation' : null, 'flex', 'recovery', 'balance', mobFirst];
+  else order = [...fbAreas, mobFirst, mobB, sa ? (fbAreas.find(a => SA.includes(a)) || cursor.__sa || 'speed') : null, rot ? 'rotation' : 'coord', 'balance', 'flex', 'recovery', mobFirst, 'balance', 'flex', rot ? 'coord' : 'rotation'];
   order.filter(Boolean).forEach((a, i) => add(a, i === 0 && !items.length));
   // 영상이 아닌 운동이라 시간 부족 시 정적·균형 운동 세트를 늘려 목표에 가깝게 (최대 3세트)
   let grew = true;
@@ -2208,7 +2281,7 @@ function buildDay({ kind = 'train', minutes = 20, sa = false, fbAreas = [], mobF
 /* 주간 계획 */
 const fbAreasOf = f => (f.areas || []).filter(a => AREA[a]);
 const fbEligible2 = () => state.feedback.filter(f => f.status !== 'done' && !f.safety && fbAreasOf(f).length);
-const planSig = () => JSON.stringify([fbEligible2().map(f => [f.id, f.status, f.importance, f.areas]), state.schedule, S().restrictRegions, [...ownedNames()].sort()]);
+const planSig = () => JSON.stringify([fbEligible2().map(f => [f.id, f.status, f.importance, f.areas]), state.schedule, S().restrictRegions, [...ownedNames()].sort(), state.exDose || {}]);
 function weekNo(mon) { return Math.floor(parseYmd(mon).getTime() / 6048e5); }
 function genWeek2(mon, confirmed = false) {
   const sch = state.schedule, fbs = fbEligible2(), w = {}, src = {};
@@ -2235,11 +2308,12 @@ function genWeek2(mon, confirmed = false) {
   }
   const cursor = {}, wn = weekNo(mon);
   AREAS.forEach(a => { cursor[a.id] = wn; });
-  let mob = wn % 2 ? 'hip' : 'ankle', saTurn = wn % 2 ? 'agility' : 'speed';
+  let mob = wn % 2 ? 'hip' : 'ankle', saTurn = wn % 2 ? 'agility' : 'speed', rotTurn = wn % 2 === 0;
   days.forEach(d => {
     if (d.kind === 'rest') return;
     cursor.__sa = saTurn;
-    d.items = buildDay({ kind: d.kind, minutes: d.minutes, sa: d.sa, fbAreas: d.fbAreas, mobFirst: mob, cursor });
+    d.items = buildDay({ kind: d.kind, minutes: d.minutes, sa: d.sa, fbAreas: d.fbAreas, mobFirst: mob, cursor, rot: rotTurn });
+    rotTurn = !rotTurn;
     if (d.sa) saTurn = saTurn === 'speed' ? 'agility' : 'speed';
     mob = mob === 'ankle' ? 'hip' : 'ankle';
     d.fb = fbs.filter(f => fbAreasOf(f).some(a => d.fbAreas.includes(a))).map(f => f.id);
@@ -2337,7 +2411,7 @@ function exListHtml() {
   const q = (ui.exq || '').trim().toLowerCase(), fa = ui.exArea || '';
   const list = EX.filter(e => (!fa || e.area === fa) && (!q || [e.ko, e.en, AREA[e.area].name, e.purpose].join(' ').toLowerCase().includes(q)));
   if (!list.length) return '<div class="empty"><b>검색 결과가 없어요</b>다른 이름으로 찾아보세요.</div>';
-  return AREAS.filter(a => list.some(e => e.area === a.id)).map(a => `<div class="sec-title">${esc(a.name)} <span class="tiny">${list.filter(e => e.area === a.id).length}개</span></div>${list.filter(e => e.area === a.id).map(e => { const vs = refVideos(e.id).length; return `<button class="card exc" data-act="ex-open" data-id="${e.id}" style="display:block;width:100%;text-align:left"><div class="spread"><b style="font-size:16px">${esc(e.ko)}</b><span class="pill">${LEVEL[e.level]}</span></div><div class="tiny" style="margin:2px 0 6px">${esc(e.en)}</div><div class="small muted">${esc(doseText(e.d, e))}</div><div style="margin-top:6px">${e.intensity === 'high' ? '<span class="pill" style="color:var(--warn)">충분히 쉬기</span>' : ''}${e.bb ? '<span class="pill lime">야구 연구</span>' : ''}${e.elbow ? '<span class="pill" style="color:var(--warn)">팔꿈치 주의</span>' : ''}${vs ? `<span class="pill lime">참고 영상 ${vs}</span>` : ''}</div></button>`; }).join('')}`).join('');
+  return AREAS.filter(a => list.some(e => e.area === a.id)).map(a => `<div class="sec-title">${esc(a.name)} <span class="tiny">${list.filter(e => e.area === a.id).length}개</span></div>${list.filter(e => e.area === a.id).map(e => { const vs = refVideos(e.id).length; return `<button class="card exc" data-act="ex-open" data-id="${e.id}" style="display:block;width:100%;text-align:left"><div class="spread"><b style="font-size:16px">${esc(e.ko)}</b><span class="pill">${LEVEL[e.level]}</span></div><div class="tiny" style="margin:2px 0 6px">${esc(e.en)}</div><div class="small muted">${esc(doseText(effDose(e), e))}${state.exDose[e.id] ? ' · 내 설정' : ''}</div><div style="margin-top:6px">${e.intensity === 'high' ? '<span class="pill" style="color:var(--warn)">충분히 쉬기</span>' : ''}${e.bb ? '<span class="pill lime">야구 연구</span>' : ''}${e.elbow ? '<span class="pill" style="color:var(--warn)">팔꿈치 주의</span>' : ''}${vs ? `<span class="pill lime">참고 영상 ${vs}</span>` : ''}</div></button>`; }).join('')}`).join('');
 }
 function vLibrary() {
   const seg = ui.libSeg || 'ex';
@@ -2356,7 +2430,7 @@ function exSheet(e) {
     $('.sheet-body', sh.el).innerHTML = `<div class="tiny" style="margin-top:-4px">${esc(e.en)}</div><div class="mt">${areaPill(e.area)}<span class="pill">${LEVEL[e.level]}</span>${e.intensity === 'high' ? '<span class="pill" style="color:var(--warn)">고강도 · 충분히 쉬기</span>' : ''}</div>
     <div class="grid2 mt">${extA(ytSearch(e), `${ic('search', 'sm')} 유튜브 검색`)}${extA(imgSearch(e), `${ic('search', 'sm')} 자세 사진 검색`)}<button class="btn sm" data-act="ex-copy">${ic('copy', 'sm')} 이름 복사</button>${vs.length ? `<button class="btn sm primary" data-act="ex-play" data-id="${esc(vs[0].id)}">${ic('play', 'sm')} 참고 영상</button>` : `<button class="btn sm" data-act="ex-link">${ic('plus', 'sm')} 참고 영상 연결</button>`}</div>
     ${e.elbow ? '<div class="note warn">팔꿈치 부상 이력이 있어요. 의료진이 허용한 범위에서만 하고, 아프면 바로 멈춰요.</div>' : ''}
-    <div class="card mt"><h3>권장 횟수·세트</h3><p style="margin:0;font-size:17px;font-weight:700;color:var(--lime)">${esc(doseText(e.d, e))}</p><p class="tiny" style="margin:6px 0 0">세트 사이 휴식 ${e.d.rest || 0}초 · 필요 공간: ${esc(e.space)} · 준비물: ${esc(e.gear.join(', ') || '없음')}</p></div>
+    <div class="card mt"><h3>권장 횟수·세트 <button class="more" data-act="ex-dose">${ic('edit', 'sm')} 바꾸기</button></h3><p style="margin:0;font-size:17px;font-weight:700;color:var(--lime)">${esc(doseText(effDose(e), e))}</p>${state.exDose[e.id] ? `<p class="tiny" style="margin:4px 0 0">내 설정이에요. 기본 권장: ${esc(doseText(e.d, e))}</p>` : ''}<p class="tiny" style="margin:6px 0 0">세트 사이 휴식 ${effDose(e).rest || 0}초 · 필요 공간: ${esc(e.space)} · 준비물: ${esc(e.gear.join(', ') || '없음')}</p></div>
     <div class="card"><h3>목적·기대 효과</h3><p class="small" style="margin:0;line-height:1.6">${esc(e.purpose)}</p></div>
     <div class="card"><h3>야구 동작과의 관련성</h3><p class="small" style="margin:0;line-height:1.6">${esc(e.baseball)}</p></div>
     <div class="card"><h3>준비 자세</h3><p class="small" style="margin:0 0 10px;line-height:1.6">${esc(e.setup)}</p><h3>수행 방법</h3><ol class="small" style="margin:0;padding-left:20px;line-height:1.7">${e.steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol></div>
@@ -2365,6 +2439,7 @@ function exSheet(e) {
     <div class="card"><h3>참고 영상 <button class="more" data-act="ex-link">${ic('plus', 'sm')} 연결</button></h3>${vs.length ? vs.map(v => `<div class="mob-rec"><button style="text-align:left;flex:1" data-act="ex-play" data-id="${esc(v.id)}">${ic('play', 'sm')} ${esc(vName(v))} <span class="tiny">${PLAT[v.platform]}</span></button><button class="icon-btn" style="width:36px;height:36px" data-act="ex-unlink" data-id="${esc(v.id)}" aria-label="연결 해제">${ic('x', 'sm')}</button></div>`).join('') : '<p class="small muted" style="margin:0">연결된 영상이 없어요. 유튜브·쇼츠·인스타그램 릴스 주소를 연결할 수 있어요. 영상은 선택 사항이에요.</p>'}</div>`;
   };
   Object.assign(sh.acts, {
+    'ex-dose': () => doseSheet(effDose(e), { title: `${e.ko} 횟수·세트`, base: e.d, onSave: d => { if (d) state.exDose[e.id] = d; else delete state.exDose[e.id]; save(); ensurePlans2(); draw(); render(); toast(d ? '저장했어요. 새로 만드는 계획부터 적용돼요.' : '기본 권장값으로 되돌렸어요.'); } }),
     'ex-copy': async () => { const txt = `${e.ko} (${e.en})`; try { await navigator.clipboard.writeText(txt); toast('운동 이름을 복사했어요.'); } catch (er) { toast(txt); } },
     'ex-link': () => linkVideoSheet(e, draw),
     'ex-play': b => { const v = vById(b.dataset.id); if (v) playSheet(v); },
@@ -2439,23 +2514,40 @@ function daySheet2(mon, i) {
     ${D.kind === 'rest' ? '<p class="small muted">휴식일에는 운동이 없어요. 원하면 홈에서 가볍게 10분 회복 운동을 할 수 있어요.</p>' : `
     <div class="field"><div class="lab">운동 시간</div><div class="chips">${MIN_CHOICES.map(m => chip(m, m + '분', D.minutes === m, 'data-act="d2-min"')).join('')}</div></div>
     <div class="total"><span class="small muted">예상 시간 (휴식·전환 포함)</span><b>${fmtDur(secs)}</b></div>
-    ${its.map((it, k) => { const inf = itemInfo(it); return `<div class="item"><div class="ihead"><span class="num">${k + 1}</span><button class="iname" style="text-align:left" data-act="d2-open" data-id="${esc(it.exId || '')}">${esc(inf.name)}<span>${inf.area ? esc(AREA[inf.area].short) + ' · ' : ''}${esc(doseText(it, inf.ex))}</span></button></div><div class="itools"><button class="icon-btn" data-act="d2-up" data-k="${k}" aria-label="위로" ${k ? '' : 'disabled'}>${ic('up')}</button><button class="icon-btn" data-act="d2-down" data-k="${k}" aria-label="아래로" ${k < its.length - 1 ? '' : 'disabled'}>${ic('down')}</button><button class="icon-btn" data-act="d2-del" data-k="${k}" aria-label="삭제">${ic('trash')}</button></div></div>`; }).join('') || '<div class="empty"><b>운동이 없어요</b>아래에서 운동을 추가하세요.</div>'}
+    ${its.map((it, k) => { const inf = itemInfo(it); return `<div class="item"><div class="ihead"><span class="num">${k + 1}</span><button class="iname" style="text-align:left" data-act="d2-open" data-id="${esc(it.exId || '')}">${esc(inf.name)}<span>${inf.area ? esc(AREA[inf.area].short) + ' · ' : ''}${esc(doseText(it, inf.ex))}</span></button></div><div class="itools"><button class="icon-btn" data-act="d2-up" data-k="${k}" aria-label="위로" ${k ? '' : 'disabled'}>${ic('up')}</button><button class="icon-btn" data-act="d2-down" data-k="${k}" aria-label="아래로" ${k < its.length - 1 ? '' : 'disabled'}>${ic('down')}</button><button class="icon-btn" data-act="d2-dose" data-k="${k}" aria-label="횟수·세트 바꾸기">${ic('edit')}</button><button class="icon-btn" data-act="d2-del" data-k="${k}" aria-label="삭제">${ic('trash')}</button></div></div>`; }).join('') || '<div class="empty"><b>운동이 없어요</b>아래에서 운동을 추가하세요.</div>'}
     <div class="row2 mt"><button class="btn" data-act="d2-add">${ic('plus', 'sm')} 운동 추가</button><button class="btn" data-act="d2-rebuild">${ic('repeat', 'sm')} 이날 다시 구성</button></div>
     ${D.kind === 'pt' ? '<p class="tiny mt">PT 있는 날은 운동량을 줄이고 스피드·민첩 운동을 넣지 않아요.</p>' : ''}`}`;
   };
-  const rebuild = () => { D.items = D.kind === 'rest' ? [] : buildDay({ kind: D.kind, minutes: D.minutes, sa: D.kind === 'train' && D.sa, fbAreas: D.fbAreas || [], mobFirst: i % 2 ? 'hip' : 'ankle', cursor: Object.fromEntries(AREAS.map(a => [a.id, weekNo(mon) + i + Math.floor(Math.random() * 5)])) }); };
+  const rebuild = () => { D.items = D.kind === 'rest' ? [] : buildDay({ kind: D.kind, minutes: D.minutes, sa: D.kind === 'train' && D.sa, fbAreas: D.fbAreas || [], mobFirst: i % 2 ? 'hip' : 'ankle', rot: i % 2 === 0, cursor: Object.fromEntries(AREAS.map(a => [a.id, weekNo(mon) + i + Math.floor(Math.random() * 5)])) }); };
   Object.assign(sh.acts, {
     'd2-kind': b => { D.kind = b.dataset.v; if (D.kind === 'pt') D.items = D.items.filter(it => !EXM[it.exId] || EXM[it.exId].intensity !== 'high'); if (D.kind !== 'rest' && !D.items.length) { D.minutes = D.minutes || S().defaultMinutes; rebuild(); } draw(); },
     'd2-min': b => { D.minutes = +b.dataset.val; draw(); },
     'd2-up': b => { const k = +b.dataset.k; [D.items[k - 1], D.items[k]] = [D.items[k], D.items[k - 1]]; draw(); },
     'd2-down': b => { const k = +b.dataset.k; [D.items[k + 1], D.items[k]] = [D.items[k], D.items[k + 1]]; draw(); },
     'd2-del': b => { D.items.splice(+b.dataset.k, 1); draw(); },
+    'd2-dose': b => { const it = D.items[+b.dataset.k], e = EXM[it.exId]; doseSheet(it, { title: `${itemName(it)} (이날만)`, base: e ? e.d : null, onSave: d => { Object.assign(it, d || (e ? effDose(e) : {})); draw(); } }); },
     'd2-open': b => { const e = EXM[b.dataset.id]; if (e) exSheet(e); },
     'd2-add': () => exPicker(e => { if (D.kind === 'pt' && e.intensity === 'high') toast('PT 날에는 빠른 운동을 권하지 않아요. 몸 상태를 확인하세요.'); D.items.push(exItem(e)); draw(); }),
     'd2-rebuild': () => { rebuild(); draw(); toast('이날 운동을 다시 구성했어요.'); },
     'd2-save': () => { D.edited = true; p.days[i] = D; save(); closeSheet(); render(); toast('계획을 저장했어요.'); }
   });
   draw();
+}
+/* 횟수·세트 바꾸기 (기본 운동 전체 설정 또는 계획의 한 운동) */
+function doseSheet(cur, { title, base, onSave }) {
+  const usesHold = (base || cur).hold > 0;
+  const sh = openSheet(title, `<div class="grid3"><div><label for="ds-sets">세트</label><input id="ds-sets" type="number" min="1" max="5" inputmode="numeric" value="${cur.sets}"></div><div><label for="ds-main">${usesHold ? '유지 시간(초)' : '반복 횟수'}</label><input id="ds-main" type="number" min="1" max="${usesHold ? 120 : 30}" inputmode="numeric" value="${usesHold ? cur.hold : cur.reps}"></div><div><label for="ds-rest">세트 휴식(초)</label><input id="ds-rest" type="number" min="0" max="180" inputmode="numeric" value="${cur.rest}"></div></div>
+  <p class="tiny">${cur.sides === 'both' ? '좌우 각각 이만큼 해요. ' : ''}성장기 선수에게 맞게 세트는 1~5, ${usesHold ? '유지 시간은 120초' : '횟수는 30회'}까지만 정할 수 있어요.</p>
+  <button class="btn primary block" data-act="ds-save">저장</button>${base ? '<button class="btn ghost block mt" data-act="ds-reset">기본 권장값으로</button>' : ''}`, {
+    acts: {
+      'ds-save': () => {
+        const sets = Math.min(5, Math.max(1, int($('#ds-sets').value, 1))), main = Math.max(1, int($('#ds-main').value, 1)), rest = Math.min(180, int($('#ds-rest').value, 0));
+        const d = { sets, rest, ...(usesHold ? { hold: Math.min(120, main) } : { reps: Math.min(30, main) }) };
+        closeSheet(); onSave(d);
+      },
+      'ds-reset': () => { closeSheet(); onSave(null); }
+    }
+  });
 }
 function exPicker(onPick) {
   const sh = openSheet('운동 추가', `<input type="search" id="xp-q" placeholder="운동 이름 검색" class="mb">${AREAS.map(a => `<div class="sec-title" data-area="${a.id}">${esc(a.name)}</div>${EX.filter(e => e.area === a.id).map(e => `<button class="li" data-act="xp" data-id="${e.id}" data-q="${esc((e.ko + ' ' + e.en).toLowerCase())}" style="background:var(--card);border-radius:12px;margin-bottom:8px"><div class="t"><b style="font-size:15px">${esc(e.ko)}</b><span>${esc(doseText(e.d, e))}</span></div>${ic('plus')}</button>`).join('')}`).join('')}`, { acts: { xp: b => { const e = EXM[b.dataset.id]; closeSheet(); onPick(e); } } });
